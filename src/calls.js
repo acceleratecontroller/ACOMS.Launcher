@@ -1,0 +1,827 @@
+'use strict';
+
+// ---------------------------------------------------------------------------
+// Calls
+// ---------------------------------------------------------------------------
+// Voice, video and screen-share calls between two people in a direct message
+// (Dion, 2026-12-04: "people just install launcher, log in, open chat and hit
+// call"). The plan and the contract with ACOMS.Controller are in the master
+// brain: design/2026-12-04-launcher-chat-calls.md.
+//
+// Who does what:
+//   - ACOMS.Controller carries the ringing and the set-up messages (offer,
+//     answer, network addresses), through chat's own requests — so the
+//     Controller cookie rides along and nothing here holds a credential.
+//   - This module is the call's state machine: idle, outgoing-ringing,
+//     incoming-ringing, connecting, active, ended. It does all the server
+//     traffic and relays set-up messages to and from the call window.
+//   - The call window (call.html) owns the WebRTC connection: the voice,
+//     camera and screen go straight between the two Launchers, or through
+//     Cloudflare's relay when the networks will not let them meet.
+//
+// The call window runs in a session of its own (PARTITION), and only that
+// session may use the microphone, camera and screen capture, and only for the
+// Launcher's own call.html. The portals' session is not touched.
+
+const {
+  app,
+  BrowserWindow,
+  ipcMain,
+  session,
+  desktopCapturer,
+  powerSaveBlocker,
+  systemPreferences
+} = require('electron');
+const path = require('path');
+const crypto = require('crypto');
+const popup = require('./popup');
+const store = require('./store');
+const R = require('./call-rules');
+
+const PARTITION = 'persist:acoms-call';
+const CALL_PAGE = 'call.html';
+// A fresh id each time the Launcher starts, so a person with two PCs rings on
+// both and talks on one.
+const deviceId = `dev_${crypto.randomBytes(9).toString('hex')}`;
+
+let request = null; // chat's request(): (path, { method, body }) => { ok, data } | { ok: false, ... }
+let chatSnapshot = () => ({});
+let openChatAt = () => {};
+let refreshConversation = () => {};
+let listeners = [];
+
+let cur = null; // the call this Launcher is on (or just ended), see newCall()
+const handledRings = new Set(); // incoming calls already shown or dealt with
+const missedShown = new Set(); // calls a "Missed call" card has been raised for
+
+let win = null;
+let winReady = false;
+let sizeTimer = null;
+let lastSources = new Map();
+let pendingSource = null;
+let devHooks = null; // the dev-only autopilot (call-autotest.js)
+let displayRequests = 0; // screen shares served by our own picker (for the autopilot)
+
+// ── State ──────────────────────────────────────────────────────────────────
+
+function meId() {
+  const snap = chatSnapshot() || {};
+  return snap.me ? snap.me.identityId : null;
+}
+
+function isOver(c) {
+  return !c || c.state === 'ended' || c.state === 'idle';
+}
+
+function newCall({ role, call = null, other, video, state, words }) {
+  return {
+    role,
+    call,
+    other: { identityId: other.identityId, name: other.name || 'Someone' },
+    video: Boolean(video),
+    state,
+    words: words || '',
+    detail: '',
+    iceServers: [],
+    relay: false,
+    peerReady: false,
+    cursor: 0,
+    pollTimer: null,
+    pollUnsupported: false,
+    outbox: [],
+    flushTimer: null,
+    flushing: false,
+    inbox: [],
+    cancelPending: false,
+    closeTimer: null,
+    blocker: null,
+    stats: { startedAt: null, connectedAt: null, route: null, reconnects: 0 }
+  };
+}
+
+// What the chat window needs: who I am in a call with, if anyone.
+function summary() {
+  if (!cur || isOver(cur)) return { state: cur ? cur.state : 'idle', withId: null, conversationId: null };
+  return {
+    state: cur.state,
+    withId: cur.other.identityId,
+    conversationId: cur.call ? cur.call.conversationId : null,
+    video: cur.video
+  };
+}
+
+function view() {
+  if (!cur) return null;
+  return {
+    state: cur.state,
+    role: cur.role,
+    other: cur.other,
+    video: cur.video,
+    words: cur.words,
+    detail: cur.detail,
+    peerReady: cur.peerReady,
+    iceServers: cur.iceServers,
+    relay: cur.relay,
+    connectedAt: cur.stats.connectedAt,
+    callId: cur.call ? cur.call.id : null,
+    devices: store.getCallDevices(),
+    platform: process.platform,
+    autotest: devHooks ? devHooks.role : null
+  };
+}
+
+function push() {
+  if (win && !win.isDestroyed() && winReady) win.webContents.send('call:state', view());
+  const s = summary();
+  for (const fn of listeners) {
+    try {
+      fn(s);
+    } catch (err) {
+      console.error('calls listener failed:', err.message);
+    }
+  }
+}
+
+function onChanged(fn) {
+  listeners.push(fn);
+  return () => {
+    listeners = listeners.filter((f) => f !== fn);
+  };
+}
+
+function currentStats(c) {
+  return R.endStats({
+    startedAt: c.stats.startedAt,
+    connectedAt: c.stats.connectedAt,
+    endedAt: Date.now(),
+    route: c.stats.route,
+    reconnects: c.stats.reconnects
+  });
+}
+
+// ── The call window ─────────────────────────────────────────────────────────
+
+function isCallUrl(url) {
+  return typeof url === 'string' && /^file:/i.test(url) && url.split(/[?#]/)[0].endsWith(`/${CALL_PAGE}`);
+}
+
+function isCallPage(contents) {
+  return Boolean(
+    contents && win && !win.isDestroyed() && contents === win.webContents && isCallUrl(contents.getURL())
+  );
+}
+
+function fromWindow(event) {
+  return Boolean(win && !win.isDestroyed() && event.sender === win.webContents);
+}
+
+function ensureWindow() {
+  if (win && !win.isDestroyed()) return win;
+  const size = store.getCallWindowSize() || { width: 760, height: 560 };
+  winReady = false;
+  win = new BrowserWindow({
+    width: size.width,
+    height: size.height,
+    minWidth: 420,
+    minHeight: 360,
+    show: false,
+    title: 'ACOMS Call',
+    backgroundColor: '#0f1419',
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'call-preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      partition: PARTITION,
+      // The ring is played before anyone has clicked anything.
+      autoplayPolicy: 'no-user-gesture-required',
+      // A call behind other windows must keep its media and timers running.
+      backgroundThrottling: false
+    }
+  });
+  if (process.platform !== 'darwin') win.removeMenu();
+  win.webContents.on('will-navigate', (event) => event.preventDefault());
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.loadFile(path.join(__dirname, CALL_PAGE));
+
+  const me = win;
+  me.on('resize', () => {
+    clearTimeout(sizeTimer);
+    sizeTimer = setTimeout(() => {
+      if (me.isDestroyed() || me.isMaximized() || me.isFullScreen()) return;
+      const [width, height] = me.getSize();
+      store.setCallWindowSize({ width, height });
+    }, 600);
+  });
+  // Closing the window is hanging up (or declining, or cancelling).
+  me.on('close', () => {
+    if (cur && !isOver(cur)) hangup();
+  });
+  me.on('closed', () => {
+    if (win === me) {
+      win = null;
+      winReady = false;
+    }
+    if (cur && isOver(cur)) clearCurrent();
+  });
+  return win;
+}
+
+function showWindow({ ringing = false, focus = true } = {}) {
+  const w = ensureWindow();
+  const reveal = () => {
+    if (w.isDestroyed()) return;
+    if (w.isMinimized()) w.restore();
+    // Always on top only while ringing; once answered it is a normal window.
+    w.setAlwaysOnTop(ringing, ringing ? 'floating' : 'normal');
+    if (focus) {
+      w.show();
+      w.focus();
+    } else {
+      w.showInactive();
+    }
+  };
+  if (winReady) reveal();
+  else w.webContents.once('did-finish-load', reveal);
+}
+
+function focus() {
+  if (win && !win.isDestroyed()) {
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  }
+}
+
+function closeWindowSoon(c) {
+  clearTimeout(c.closeTimer);
+  c.closeTimer = setTimeout(() => {
+    if (cur !== c) return;
+    if (win && !win.isDestroyed()) win.close();
+    else clearCurrent();
+  }, R.ENDED_SHOW_MS);
+}
+
+function clearCurrent() {
+  if (!cur) return;
+  stopTimers(cur);
+  clearTimeout(cur.closeTimer);
+  cur = null;
+  push();
+}
+
+// ── Server traffic ─────────────────────────────────────────────────────────
+
+const callPath = (c, what) => `/api/chat/calls/${encodeURIComponent(c.call.id)}/${what}`;
+
+function stopTimers(c) {
+  clearTimeout(c.pollTimer);
+  c.pollTimer = null;
+  clearTimeout(c.flushTimer);
+  c.flushTimer = null;
+  if (c.blocker !== null && powerSaveBlocker.isStarted(c.blocker)) powerSaveBlocker.stop(c.blocker);
+  c.blocker = null;
+}
+
+// Keep the screen awake while a call is being made or held.
+function keepAwake(c) {
+  if (c.blocker === null) c.blocker = powerSaveBlocker.start('prevent-display-sleep');
+}
+
+function schedulePoll(c, ms) {
+  clearTimeout(c.pollTimer);
+  if (cur !== c || isOver(c) || !c.call) return;
+  if (c.state === 'incoming-ringing' && c.pollUnsupported) return; // sync watches it instead
+  c.pollTimer = setTimeout(() => pollOnce(c), ms === undefined ? R.pollDelayMs(c.state) : ms);
+}
+
+async function pollOnce(c) {
+  if (cur !== c || isOver(c) || !c.call) return;
+  const res = await request(callPath(c, 'poll'), { method: 'POST', body: { deviceId, after: c.cursor } });
+  if (cur !== c || isOver(c)) return;
+  if (res.ok && res.data) {
+    const signals = Array.isArray(res.data.signals) ? res.data.signals : [];
+    if (signals.length > 0) {
+      const top = Math.max(...signals.map((s) => Number(s.seq) || 0));
+      c.cursor = Number.isFinite(res.data.cursor) ? res.data.cursor : Math.max(c.cursor, top);
+      deliver(c, signals.map((s) => ({ kind: s.kind, payload: s.payload })));
+    } else if (Number.isFinite(res.data.cursor)) {
+      c.cursor = res.data.cursor;
+    }
+    if (res.data.call) applyCall(c, res.data.call);
+  } else if (c.state === 'incoming-ringing' && (res.httpStatus === 403 || res.httpStatus === 404)) {
+    // A server that only lets the two devices on a call poll it: the ring is
+    // then watched through sync alone.
+    c.pollUnsupported = true;
+  }
+  // A failed poll during a call is not the end of it: the voice and video go
+  // directly between the two Launchers. The server ends it as "lost" if it
+  // stops hearing from us for 40 seconds, and the next poll that gets through
+  // says so. A full poll (the server's 200 cap) means more are waiting.
+  const full = res.ok && res.data && Array.isArray(res.data.signals) && res.data.signals.length >= R.POLL_MAX_SIGNALS;
+  schedulePoll(c, full ? 0 : undefined);
+}
+
+function deliver(c, signals) {
+  if (win && !win.isDestroyed() && winReady) win.webContents.send('call:signals', signals);
+  else c.inbox.push(...signals);
+}
+
+function queueSignal(c, kind, payload) {
+  if (cur !== c || isOver(c)) return;
+  c.outbox.push({ kind, payload });
+  if (!c.flushTimer) c.flushTimer = setTimeout(() => flush(c), R.SIGNAL_BATCH_MS);
+}
+
+async function flush(c) {
+  c.flushTimer = null;
+  if (cur !== c || isOver(c) || !c.call || c.outbox.length === 0) return;
+  if (c.flushing) {
+    c.flushTimer = setTimeout(() => flush(c), R.SIGNAL_BATCH_MS);
+    return;
+  }
+  c.flushing = true;
+  const batches = R.batchSignals(c.outbox);
+  c.outbox = [];
+  try {
+    for (let i = 0; i < batches.length; i += 1) {
+      const res = await request(callPath(c, 'signal'), { method: 'POST', body: { deviceId, signals: batches[i] } });
+      if (res.ok) continue;
+      if (res.httpStatus === 403 || res.httpStatus === 409 || res.httpStatus === 400 || res.httpStatus === 413) {
+        return; // refused for good: the poll will say why
+      }
+      // Unreachable for a moment: keep them, in order, and try again.
+      c.outbox = [...batches.slice(i).flat(), ...c.outbox];
+      if (!c.flushTimer) c.flushTimer = setTimeout(() => flush(c), 1000);
+      return;
+    }
+  } finally {
+    c.flushing = false;
+  }
+}
+
+// The server's view of the call has changed.
+function applyCall(c, call) {
+  c.call = call;
+  const st = R.localStateFor(call, meId(), deviceId);
+  if (st === 'ended') {
+    endedRemotely(c, call);
+    return;
+  }
+  if (st === 'elsewhere') {
+    // Answered on my other PC: this one simply stops ringing.
+    c.state = 'ended';
+    c.words = 'Answered on another computer';
+    afterEnd(c, { quick: true });
+    return;
+  }
+  if (c.state === 'outgoing-ringing' && st === 'connecting') {
+    c.state = 'connecting';
+    c.words = 'Connecting…';
+    c.stats.startedAt = Date.now();
+    c.peerReady = true;
+    keepAwake(c);
+    if (win && !win.isDestroyed()) win.setAlwaysOnTop(false);
+    push();
+  }
+}
+
+function endedRemotely(c, call) {
+  const was = c.state;
+  c.state = 'ended';
+  c.words = R.endWords(call, meId());
+  c.detail = R.endDetail(call);
+  if (was === 'incoming-ringing' && ['missed', 'cancelled'].includes(call.endReason)) notifyMissed(call);
+  // The other side ended it, or the server did. Our end still goes in, with
+  // this side's numbers (the server keeps both sides').
+  if (was === 'connecting' || was === 'active') postEnd(c, null);
+  afterEnd(c);
+}
+
+function afterEnd(c, { quick = false } = {}) {
+  stopTimers(c);
+  push();
+  if (c.call) refreshConversation(c.call.conversationId, c.other.identityId);
+  if (quick) {
+    if (win && !win.isDestroyed()) win.close();
+    else clearCurrent();
+    return;
+  }
+  closeWindowSoon(c);
+}
+
+async function postEnd(c, reason) {
+  if (!c.call) return null;
+  const stats = currentStats(c);
+  const res = await request(callPath(c, 'end'), {
+    method: 'POST',
+    body: { deviceId, ...(reason === 'failed' ? { reason: 'failed' } : {}), stats }
+  });
+  if (c.call) refreshConversation(c.call.conversationId, c.other.identityId);
+  return res;
+}
+
+// ── Starting, answering, ending ────────────────────────────────────────────
+
+async function start(identityId, video) {
+  if (!request) return { ok: false, error: 'Chat is not set up in this Launcher' };
+  if (cur && !isOver(cur)) {
+    if (cur.other.identityId === identityId) {
+      focus();
+      return { ok: true };
+    }
+    return { ok: false, error: 'You are already in a call' };
+  }
+  const snap = chatSnapshot() || {};
+  if (!snap.me) return { ok: false, error: 'Sign in to ACOMS.Controller to make calls' };
+  const person = (snap.people || []).find((p) => p.identityId === identityId);
+  const buttons = R.callButtons(person, summary());
+  if (!person || !buttons.enabled) return { ok: false, error: buttons.reason || 'They cannot be called' };
+
+  if (cur) clearCurrent();
+  const c = newCall({
+    role: 'caller',
+    other: person,
+    video,
+    state: 'outgoing-ringing',
+    words: 'Calling…'
+  });
+  cur = c;
+  showWindow({ ringing: false, focus: true });
+  push();
+
+  const res = await request('/api/chat/calls', {
+    method: 'POST',
+    body: { toIdentityId: identityId, video: Boolean(video), deviceId }
+  });
+  if (cur !== c) return { ok: false };
+
+  if (res.ok && res.data && res.data.call) {
+    c.call = res.data.call;
+    c.iceServers = Array.isArray(res.data.iceServers) ? res.data.iceServers : [];
+    c.relay = res.data.relay === true;
+    if (c.cancelPending) {
+      postEnd(c, null);
+      return { ok: true };
+    }
+    keepAwake(c);
+    push();
+    schedulePoll(c, 0);
+    return { ok: true };
+  }
+  if (c.cancelPending) return { ok: false };
+
+  const data = res.data || {};
+  if (res.httpStatus === 409 && data.code === 'incoming' && data.call) {
+    // They rang me at the same moment: answer theirs instead.
+    c.role = 'callee';
+    c.call = data.call;
+    c.other = { identityId: data.call.from.identityId, name: data.call.from.name };
+    c.state = 'incoming-ringing';
+    handledRings.add(data.call.id);
+    answer(video);
+    return { ok: true };
+  }
+  c.state = 'ended';
+  if (res.httpStatus === 409 && data.code === 'busy') {
+    c.words = `${R.firstName(person.name)} is on another call`;
+    c.detail = 'They will see that you tried to call.';
+  } else if (res.state === 'signIn') {
+    c.words = 'Sign in to ACOMS.Controller to make calls';
+  } else if (res.httpStatus === 404) {
+    c.words = `${R.firstName(person.name)} cannot be called`;
+    c.detail = 'They have not been on chat yet.';
+  } else {
+    c.words = 'Could not start the call';
+    c.detail = res.message || '';
+  }
+  afterEnd(c);
+  return { ok: false, error: c.words };
+}
+
+function showRing(call) {
+  handledRings.add(call.id);
+  if (cur) clearCurrent();
+  const c = newCall({
+    role: 'callee',
+    call,
+    other: call.from,
+    video: call.video,
+    state: 'incoming-ringing',
+    words: `Incoming ${call.video ? 'video' : 'voice'} call`
+  });
+  cur = c;
+  // Rings in front of everything, but does not take the keyboard from
+  // whatever the person is typing into.
+  showWindow({ ringing: true, focus: false });
+  push();
+  schedulePoll(c, 0);
+}
+
+async function answer(withVideo) {
+  const c = cur;
+  if (!c || c.state !== 'incoming-ringing' || !c.call) return;
+  c.video = Boolean(withVideo);
+  c.state = 'connecting';
+  c.words = 'Connecting…';
+  c.stats.startedAt = Date.now();
+  handledRings.add(c.call.id);
+  showWindow({ ringing: false, focus: true });
+  push();
+
+  const res = await request(callPath(c, 'answer'), { method: 'POST', body: { deviceId } });
+  if (cur !== c || c.state === 'ended') return;
+  if (res.ok && res.data && res.data.call) {
+    c.call = res.data.call;
+    c.iceServers = Array.isArray(res.data.iceServers) ? res.data.iceServers : [];
+    c.relay = res.data.relay === true;
+    c.peerReady = true;
+    keepAwake(c);
+    push();
+    schedulePoll(c, 0);
+    return;
+  }
+  const data = res.data || {};
+  c.state = 'ended';
+  if (res.httpStatus === 409 && data.code === 'gone' && data.call) {
+    const other = data.call.status === 'active' && data.call.calleeDevice !== deviceId;
+    c.words = other ? 'Answered on another computer' : R.endWords(data.call, meId());
+  } else {
+    c.words = 'Could not answer the call';
+    c.detail = res.message || '';
+  }
+  afterEnd(c);
+}
+
+// Hang up, decline or cancel — whichever the state makes it.
+async function hangup(reason) {
+  const c = cur;
+  if (!c || isOver(c)) return;
+  const was = c.state;
+  c.state = 'ended';
+  if (was === 'incoming-ringing') c.words = 'You declined the call';
+  else if (was === 'outgoing-ringing') c.words = 'Call cancelled';
+  else if (reason === 'failed' && c.stats.connectedAt !== null) {
+    // It was talking, then could not get back within 30 seconds.
+    c.words = 'The connection was lost';
+    c.detail = 'The network dropped for too long to carry on.';
+  } else if (reason === 'failed') {
+    c.words = 'Could not connect';
+    c.detail = R.endDetail({ endReason: 'failed' });
+  } else c.words = 'Call ended';
+  if (c.call) handledRings.add(c.call.id);
+  afterEnd(c);
+  if (!c.call) {
+    c.cancelPending = true; // the call is still being made; ended when it is
+    return;
+  }
+  const res = await postEnd(c, reason === 'failed' ? 'failed' : null);
+  if (res && res.ok && res.data && res.data.call) c.call = res.data.call;
+}
+
+// ── Sync and chat ──────────────────────────────────────────────────────────
+
+// Every chat sync: { me, calls } where calls are the ones ringing for me
+// (undefined from a Controller without calls).
+function onSync({ me, calls }) {
+  if (!Array.isArray(calls) || !me) return;
+  if (cur && cur.state === 'incoming-ringing' && cur.call && !calls.some((x) => x.id === cur.call.id)) {
+    // It stopped ringing. The poll says why; if this server will not let me
+    // poll a call I have not answered, just stop the ring quietly (a missed
+    // call still arrives as a chat line).
+    if (cur.pollUnsupported) {
+      cur.state = 'ended';
+      cur.words = 'The call stopped ringing';
+      afterEnd(cur, { quick: true });
+    } else {
+      pollOnce(cur);
+    }
+    return;
+  }
+  if (cur && !isOver(cur)) return;
+  const ring = R.ringToShow(calls, me.identityId, handledRings);
+  if (ring) showRing(ring);
+}
+
+function notifyMissed(call) {
+  if (!call || missedShown.has(call.id)) return;
+  missedShown.add(call.id);
+  const name = (call.from && call.from.name) || 'Someone';
+  popup.show({
+    kind: 'chat',
+    label: 'ACOMS Chat',
+    title: `Missed call from ${name}`,
+    body: `Missed ${call.video ? 'video' : 'voice'} call`,
+    name,
+    key: `missed-call:${call.id}`,
+    sticky: true,
+    onClick: () => openChatAt(call.conversationId)
+  });
+}
+
+// A "call" message chat saw arrive: a missed call from someone else pops up
+// (once — the ring itself may already have raised the card).
+function onCallMessage(message) {
+  const me = meId();
+  if (!R.isMissedFor(message, me)) return;
+  const info = R.callInfo(message);
+  notifyMissed({
+    id: info.id || message.id,
+    video: info.video,
+    conversationId: message.conversationId,
+    from: { identityId: message.senderId, name: message.senderName }
+  });
+}
+
+// ── The call window's requests ─────────────────────────────────────────────
+
+function registerIpc() {
+  ipcMain.on('call:ready', (event) => {
+    if (!fromWindow(event)) return;
+    winReady = true;
+    push();
+    if (cur && cur.inbox.length > 0) {
+      const list = cur.inbox;
+      cur.inbox = [];
+      win.webContents.send('call:signals', list);
+    }
+  });
+  ipcMain.on('call:answer', (event, withVideo) => {
+    if (fromWindow(event)) answer(withVideo === true);
+  });
+  ipcMain.on('call:hangup', (event) => {
+    if (fromWindow(event)) hangup();
+  });
+  ipcMain.on('call:failed', (event) => {
+    if (fromWindow(event)) hangup('failed');
+  });
+  ipcMain.on('call:remote-bye', (event) => {
+    // The other side said goodbye on the data channel: end now rather than
+    // wait for the next poll.
+    if (!fromWindow(event) || !cur || isOver(cur)) return;
+    const c = cur;
+    c.state = 'ended';
+    c.words = 'Call ended';
+    postEnd(c, null);
+    afterEnd(c);
+  });
+  ipcMain.on('call:signal', (event, kind, payload) => {
+    if (!fromWindow(event) || !cur) return;
+    if (!['offer', 'answer', 'candidate', 'restart'].includes(kind)) return;
+    queueSignal(cur, kind, payload && typeof payload === 'object' ? JSON.parse(JSON.stringify(payload)) : null);
+  });
+  ipcMain.on('call:connected', (event, info) => {
+    if (!fromWindow(event) || !cur || isOver(cur)) return;
+    if (cur.stats.connectedAt === null) cur.stats.connectedAt = Date.now();
+    if (info && (info.route === 'direct' || info.route === 'relay')) cur.stats.route = info.route;
+    if (cur.state === 'connecting') {
+      cur.state = 'active';
+      cur.words = '';
+    }
+    push();
+  });
+  ipcMain.on('call:stats', (event, info) => {
+    if (!fromWindow(event) || !cur || !info) return;
+    if (info.route === 'direct' || info.route === 'relay') cur.stats.route = info.route;
+    if (Number.isFinite(info.reconnects)) cur.stats.reconnects = info.reconnects;
+  });
+  ipcMain.on('call:close', (event) => {
+    if (fromWindow(event) && win && !win.isDestroyed()) win.close();
+  });
+  ipcMain.on('call:open-chat', (event) => {
+    if (fromWindow(event) && cur && cur.call) openChatAt(cur.call.conversationId);
+  });
+  ipcMain.handle('call:save-device', (event, kind, device) => {
+    if (!fromWindow(event)) return null;
+    const d =
+      device && typeof device === 'object'
+        ? { id: String(device.id || ''), label: String(device.label || '') }
+        : null;
+    return store.setCallDevice(String(kind || ''), d);
+  });
+  // Screens and windows to share, with thumbnails, for the window's own picker.
+  // Screens and windows are asked for separately: windows can take several
+  // seconds on a busy PC, and the screens should not wait for them.
+  ipcMain.handle('call:sources', async (event, kind) => {
+    if (!fromWindow(event)) return [];
+    const own = win.getMediaSourceId();
+    if (kind !== 'window') lastSources = new Map(); // a fresh look at the picker
+    const list = await desktopCapturer.getSources({
+      types: [kind === 'window' ? 'window' : 'screen'],
+      thumbnailSize: { width: 320, height: 180 },
+      fetchWindowIcons: false
+    });
+    for (const s of list) lastSources.set(s.id, s);
+    return list
+      .filter((s) => s.id !== own)
+      .map((s) => ({
+        id: s.id,
+        name: s.name,
+        kind: s.id.startsWith('screen:') ? 'screen' : 'window',
+        thumb: s.thumbnail && !s.thumbnail.isEmpty() ? s.thumbnail.toDataURL() : ''
+      }));
+  });
+  ipcMain.handle('call:pick-source', (event, id) => {
+    if (!fromWindow(event)) return false;
+    pendingSource = lastSources.get(String(id || '')) || null;
+    return Boolean(pendingSource);
+  });
+  // macOS asks the person once for the microphone and camera; screen
+  // recording can only be switched on in System Settings.
+  ipcMain.handle('call:media-access', async (event, kind) => {
+    if (!fromWindow(event)) return 'denied';
+    if (process.platform !== 'darwin') return 'granted';
+    if (kind === 'screen') return systemPreferences.getMediaAccessStatus('screen');
+    if (kind !== 'microphone' && kind !== 'camera') return 'denied';
+    const status = systemPreferences.getMediaAccessStatus(kind);
+    if (status === 'not-determined') return (await systemPreferences.askForMediaAccess(kind)) ? 'granted' : 'denied';
+    return status;
+  });
+}
+
+// The call window's own session: media and screen capture for call.html,
+// nothing for anything else.
+function setupSession() {
+  const ses = session.fromPartition(PARTITION);
+  const allowed = new Set(['media', 'display-capture', 'speaker-selection']);
+  ses.setPermissionRequestHandler((contents, permission, callback, details) => {
+    const url = details && details.requestingUrl;
+    callback(allowed.has(permission) && isCallPage(contents) && (!url || isCallUrl(url)));
+  });
+  ses.setPermissionCheckHandler((contents, permission) => allowed.has(permission) && isCallPage(contents));
+  ses.setDisplayMediaRequestHandler((req, callback) => {
+    const source = pendingSource;
+    pendingSource = null;
+    const frameUrl = req && req.frame ? req.frame.url : '';
+    if (!source || !isCallUrl(frameUrl)) {
+      callback({});
+      return;
+    }
+    // No computer sound in this build.
+    displayRequests += 1;
+    callback({ video: source });
+  });
+}
+
+// ── Lifecycle ──────────────────────────────────────────────────────────────
+
+function init(opts) {
+  request = opts.request;
+  chatSnapshot = opts.chatSnapshot || chatSnapshot;
+  openChatAt = opts.openChatAt || openChatAt;
+  refreshConversation = opts.refreshConversation || refreshConversation;
+  setupSession();
+  registerIpc();
+}
+
+function busy() {
+  return Boolean(cur && !isOver(cur));
+}
+
+// The app is quitting: say goodbye and end the call properly, but never hold
+// the quit up for more than a couple of seconds.
+async function shutdown() {
+  const c = cur;
+  if (c && !isOver(c)) {
+    if (win && !win.isDestroyed() && winReady) win.webContents.send('call:command', { cmd: 'bye' });
+    await Promise.race([hangup(), new Promise((r) => setTimeout(r, 2000))]);
+  }
+  if (win && !win.isDestroyed()) win.destroy();
+}
+
+// ── Dev only ───────────────────────────────────────────────────────────────
+
+function setDevHooks(hooks) {
+  if (app.isPackaged) return;
+  devHooks = hooks;
+}
+
+const dev = {
+  current: () => cur,
+  window: () => win,
+  deviceId: () => deviceId,
+  command: (cmd) => {
+    if (win && !win.isDestroyed() && winReady) win.webContents.send('call:command', cmd);
+  },
+  missed: () => [...missedShown],
+  displayRequests: () => displayRequests,
+  answer,
+  hangup,
+  start
+};
+
+module.exports = {
+  init,
+  start,
+  focus,
+  busy,
+  shutdown,
+  summary,
+  onChanged,
+  onSync,
+  onCallMessage,
+  setDevHooks,
+  dev,
+  deviceId
+};

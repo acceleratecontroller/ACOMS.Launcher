@@ -55,6 +55,11 @@ let baseUrl = null;
 let syncPath = '/api/chat/sync';
 let jobLinkBase = null; // where an A-number in a message links to (chat-links.js)
 let openChatWindow = null; // injected by main.js: (conversationId) => void
+// Calls (calls.js), injected by main.js so chat does not depend on it:
+//   summary()           who I am in a call with, for the thread header
+//   onSync({ me, calls }) the calls ringing for me, every sync
+//   onCallMessage(m)    a "call" line arrived (a missed call pops up)
+let callHooks = { summary: () => null, onSync: () => {}, onCallMessage: () => {} };
 let updateVersion = () => null; // injected by main.js: a newer version the updater found
 
 let me = null;
@@ -106,7 +111,9 @@ function snapshot() {
     openQuestions,
     taskLabels,
     // For "who is on an old Launcher": the newest version this PC knows of.
-    versions: [app.getVersion(), updateVersion()]
+    versions: [app.getVersion(), updateVersion()],
+    // { state, withId, conversationId } — the call this Launcher is on, if any.
+    call: callHooks.summary()
   };
 }
 
@@ -174,7 +181,9 @@ async function request(path, { method = 'GET', body } = {}) {
         ok: false,
         state: 'error',
         httpStatus: res.status,
-        message: (data && data.error) || `HTTP ${res.status}`
+        message: (data && data.error) || `HTTP ${res.status}`,
+        // Calls read the body of a refusal: 409 { code: "busy" | "incoming" | "gone", call }.
+        data
       };
     }
     return { ok: true, data };
@@ -264,7 +273,9 @@ async function poll() {
       method: 'POST',
       // rooms: this Launcher knows rooms (2026-10-07). Without it the server
       // leaves them out, so an older one can't toast every room message.
-      body: { since: cursor, idleSeconds: idleSeconds(), appVersion: app.getVersion(), rooms: true }
+      // calls: this Launcher can take calls (1.0.57). The server then sends the
+      // calls ringing for me, and tells everyone else I can be called.
+      body: { since: cursor, idleSeconds: idleSeconds(), appVersion: app.getVersion(), rooms: true, calls: true }
     });
 
     if (!res.ok) {
@@ -295,6 +306,12 @@ async function poll() {
     const incoming = Array.isArray(data.incoming) ? data.incoming : [];
     const activeId = active && active.conversationId ? active.conversationId : null;
 
+    try {
+      callHooks.onSync({ me, calls: data.calls });
+    } catch (err) {
+      console.error('calls sync hook failed:', err.message);
+    }
+
     if (!firstPollDone) {
       firstPollDone = true;
       if (!(windowOpen && windowFocused)) toast(firstPollToastText(conversations));
@@ -309,6 +326,14 @@ async function poll() {
       });
       rememberHandled(decision.handled);
       toast(messageToastText(decision.toast));
+      // A call line never pops up as a message; a missed call has its own card.
+      for (const m of decision.calls) {
+        try {
+          callHooks.onCallMessage(m);
+        } catch (err) {
+          console.error('calls message hook failed:', err.message);
+        }
+      }
     }
 
     // Edited or deleted since the last poll: replaced in place, never toasted.
@@ -655,6 +680,28 @@ function jobCardFor(number) {
   return hit ? hit.card : null;
 }
 
+// A call just ended: the "call" line is in its conversation now. Fetch the
+// conversation again if it is the one on screen, and sync for the list.
+async function reloadConversation(conversationId, otherId) {
+  pollNow();
+  // A first call to someone made the conversation: show it, not the blank
+  // "say hello" thread that was open for them.
+  if (active && active.toIdentityId && otherId && active.toIdentityId === otherId && conversationId) {
+    selectConversation(conversationId);
+    return;
+  }
+  if (!active || active.conversationId !== conversationId) return;
+  const res = await request(`/api/chat/conversations/${encodeURIComponent(conversationId)}/messages`);
+  if (!res.ok || !active || active.conversationId !== conversationId) return;
+  activeMessages = mergeMessages(activeMessages, res.data.messages || []);
+  rememberHandled((res.data.messages || []).map((m) => m.id));
+  emit();
+}
+
+function setCallHooks(hooks) {
+  callHooks = { ...callHooks, ...(hooks || {}) };
+}
+
 function setWindowState({ open, focused }) {
   const wasWatching = windowOpen && windowFocused;
   windowOpen = Boolean(open);
@@ -700,6 +747,10 @@ function dispose() {
 
 module.exports = {
   init,
+  request,
+  emit,
+  setCallHooks,
+  reloadConversation,
   dispose,
   snapshot,
   onChanged,

@@ -41,7 +41,12 @@ const DEFAULTS = {
   autoStartOff: false,
   // The person's synced ACOMS SharePoint folder (job-folder.js). Null until
   // they choose one; the usual place is then tried instead.
-  jobsRoot: null
+  jobsRoot: null,
+  // Calls (calls.js): the microphone, speaker and camera last chosen, each
+  // { id, label } (the label is the fallback when the id changes), and the
+  // call window's size.
+  callDevices: {},
+  callWindowSize: null
 };
 
 // Seen ids are pruned so the file can't grow forever. Because the timestamp is
@@ -67,15 +72,49 @@ function load() {
       reminderPlan:
         parsed.reminderPlan && typeof parsed.reminderPlan === 'object' ? parsed.reminderPlan : null,
       autoStartOff: parsed.autoStartOff === true,
-      jobsRoot: typeof parsed.jobsRoot === 'string' && parsed.jobsRoot ? parsed.jobsRoot : null
+      jobsRoot: typeof parsed.jobsRoot === 'string' && parsed.jobsRoot ? parsed.jobsRoot : null,
+      callDevices: cleanDevices(parsed.callDevices),
+      callWindowSize: cleanSize(parsed.callWindowSize)
     };
     prune();
   } catch {
     // Missing or corrupt file — start clean rather than crash. The cost is
     // one duplicate round of notifications, not a broken app.
-    state = { ...DEFAULTS, muted: [], seen: {}, primed: [], reminderPlan: null, autoStartOff: false, jobsRoot: null };
+    state = {
+      ...DEFAULTS,
+      muted: [],
+      seen: {},
+      primed: [],
+      reminderPlan: null,
+      autoStartOff: false,
+      jobsRoot: null,
+      callDevices: {},
+      callWindowSize: null
+    };
   }
   return state;
+}
+
+const DEVICE_KINDS = ['mic', 'speaker', 'camera'];
+
+function cleanDevices(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object') return out;
+  for (const kind of DEVICE_KINDS) {
+    const d = raw[kind];
+    if (d && typeof d === 'object' && (typeof d.id === 'string' || typeof d.label === 'string')) {
+      out[kind] = { id: String(d.id || '').slice(0, 300), label: String(d.label || '').slice(0, 300) };
+    }
+  }
+  return out;
+}
+
+function cleanSize(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const width = Math.round(Number(raw.width));
+  const height = Math.round(Number(raw.height));
+  if (!(width >= 360 && width <= 8000 && height >= 300 && height <= 8000)) return null;
+  return { width, height };
 }
 
 function prune() {
@@ -193,7 +232,36 @@ function setJobsRoot(dir) {
   save();
 }
 
+function getCallDevices() {
+  return { ...load().callDevices };
+}
+
+// kind: 'mic' | 'speaker' | 'camera'; device: { id, label } or null for the default.
+function setCallDevice(kind, device) {
+  if (!DEVICE_KINDS.includes(kind)) return getCallDevices();
+  const s = load();
+  const next = { ...s.callDevices };
+  if (device && typeof device === 'object') next[kind] = device;
+  else delete next[kind];
+  s.callDevices = cleanDevices(next);
+  save();
+  return getCallDevices();
+}
+
+function getCallWindowSize() {
+  return load().callWindowSize;
+}
+
+function setCallWindowSize(size) {
+  load().callWindowSize = cleanSize(size);
+  save();
+}
+
 module.exports = {
+  getCallDevices,
+  setCallDevice,
+  getCallWindowSize,
+  setCallWindowSize,
   getJobsRoot,
   setJobsRoot,
   getSettings,

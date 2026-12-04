@@ -78,8 +78,13 @@ function decideMessageToasts({
   const fresh = incoming.filter((m) => m && m.id && !handledIds.has(m.id));
   const handled = fresh.map((m) => m.id);
 
-  const toast = windowFocused ? [] : fresh.filter((m) => roomToasts(m, conversations, meId));
-  return { toast, handled };
+  // A call line ("Voice call, 12 min") is not a message to be told about. The
+  // ones handed back in `calls` are for calls.js, which pops up a missed call
+  // (and only that) with a card of its own.
+  const calls = fresh.filter((m) => m.kind === 'call');
+  const words = fresh.filter((m) => m.kind !== 'call');
+  const toast = windowFocused ? [] : words.filter((m) => roomToasts(m, conversations, meId));
+  return { toast, handled, calls };
 }
 
 // What a conversation adds to the unread total and the tray: a DM or an
