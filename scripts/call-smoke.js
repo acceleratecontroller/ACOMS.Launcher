@@ -262,6 +262,9 @@ async function runScenario(scenario) {
   // restarting by itself (the callee does not ask); "reconnect-callee" the
   // callee's request (the caller does not restart by itself).
   if (scenario === 'reconnect') env.b.ACOMS_CALL_NO_RESTART_REQUEST = '1';
+  // No screen on this PC is bigger than 1920x1080, so the share cap is proven
+  // with a lower one: what the callee receives must be no bigger.
+  if (scenario === 'full') env.a.ACOMS_CALL_SHARE_MAX = '1280x720';
   if (scenario === 'reconnect-callee') env.a.ACOMS_CALL_NO_SELF_RESTART = '1';
 
   const server =
@@ -309,6 +312,7 @@ async function runScenario(scenario) {
       const wantRoute = scenario === 'full' ? ['direct', 'relay'] : ['relay'];
       checks.serverEndReason = Boolean(c && c.endReason === 'hangup');
       checks.serverStatsBothSides = stats.length === 2 && stats.every((x) => x && x.connected === true && wantRoute.includes(x.route));
+      checks.serverHasQuality = stats.length === 2 && stats.every((x) => x.quality && Object.keys(x.quality).length <= 20 && Number.isFinite(x.quality.rttMsAvg));
     }
     if (scenario.startsWith('reconnect')) checks.serverReconnectsCounted = stats.length === 2 && stats.every((x) => x.reconnects > 0);
     if (scenario === 'relay-down') {
@@ -374,6 +378,10 @@ async function main() {
       }
     }
     if (s === 'full' && r.caller && r.caller.picker) console.log(`  share picker on this PC (ms after opening): ${JSON.stringify(r.caller.picker)}`);
+    if (s === 'full' && r.caller && r.caller.quality) {
+      console.log(`  caller quality summary: ${JSON.stringify(r.caller.quality)}`);
+      console.log(`  RED: ${r.caller.red}; caller's screen capture ${JSON.stringify(r.caller.screenCapture)}; callee received ${JSON.stringify(r.callee && r.callee.screenFrame)}`);
+    }
     if (r.events.length) console.log(`  ${r.events.join('; ')}`);
     if (s.startsWith('reconnect') || s === 'relay') {
       for (const [who, res] of [['caller', r.caller], ['callee', r.callee]]) {

@@ -21,6 +21,11 @@ if (DEV && process.env.ACOMS_CALL_FAKE_MEDIA === '1') {
   // requests itself, skipping the Launcher's own picker the test is proving.
   // Permission comes from calls.js's handler, as it does for real.
   app.commandLine.appendSwitch('use-fake-device-for-media-stream');
+  // Two Launchers on one PC: with the GPU in use, the second one's fake
+  // camera delivered no frames at all once this PC's screens had gone to
+  // sleep (2026-12-04; reproduced with two bare Electron windows, cured by
+  // this). The smoke test only; an installed Launcher never gets here.
+  app.disableHardwareAcceleration();
 }
 const DEV_AUTOTEST = DEV && ['caller', 'callee'].includes(process.env.ACOMS_CALL_AUTOTEST) ? process.env.ACOMS_CALL_AUTOTEST : null;
 const fs = require('fs');

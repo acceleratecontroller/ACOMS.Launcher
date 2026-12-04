@@ -74,6 +74,7 @@ function start({ role, chat, calls, openChat }) {
   async function until(pred, ms, label) {
     return waitFor(async () => {
       const r = await report();
+      result.lastReport = r; // kept, so a failure shows what the window saw
       return pred(r) ? r : null;
     }, ms, label);
   }
@@ -235,7 +236,17 @@ function start({ role, chat, calls, openChat }) {
     await until((r) => r.camera.framesDecoded > 0, 20000, 'their camera');
     await muteRoundTrip('caller', 'callee', 20000);
     await watchTheirMute('caller', 30000);
+    // They minimise their window: I stop sending them pictures; they come
+    // back: I start again.
+    await marked('callee-hidden', 60000);
+    const paused = await until((x) => !x.theyWatch.cam && x.cameraSenderActive === false && x.screenSenderActive === false, 10000, 'my pictures paused for them');
+    await mark('caller-paused');
+    await marked('callee-back', 20000);
+    const resumed = await until((x) => x.theyWatch.cam && x.cameraSenderActive === true && x.screenSenderActive === true, 10000, 'my pictures sent again');
+    await mark('caller-resumed');
     await marked('callee-done', 60000);
+    // A few seconds of readings for the quality summary.
+    await until((x) => x.quality && x.quality.samples >= 3, 20000, 'quality readings');
     const r = await report();
     result.report = r;
     await shot('in-call');
@@ -249,9 +260,20 @@ function start({ role, chat, calls, openChat }) {
       route: r.route === 'direct' || r.route === 'relay',
       muteRoundTripSeen: Boolean(r.seen.remoteMuteOn && r.seen.remoteMuteOffAfter),
       sharingThroughOwnPicker: Boolean(r.local.sharing) && calls.dev.displayRequests() > 0,
+      shareCaptureCapped: Boolean(r.screenCapture && r.screenCapture.width <= r.shareMax.width && r.screenCapture.height <= r.shareMax.height),
+      pausedWhileTheyLookedAway: Boolean(paused) && Boolean(resumed),
+      fourLanes: r.lanes === 4 && r.soundLane === true,
+      protoExchanged: r.remoteProto === 1,
+      // RED: agreed in the answer, or cleanly skipped where unsupported.
+      // (Whether it is then SENT is reported, not required: see redSent.)
+      redNegotiatedOrSkipped: r.redInAnswer === true || ['not supported', 'skipped'].includes(r.red),
+      qualityMeasured: Boolean(r.quality && r.quality.samples >= 3 && Number.isFinite(r.quality.rttMsAvg)),
       cleanHangup: result.endWords === 'Call ended',
       callMessage: result.callLine.outcome === 'hangup' && result.callLine.durationS > 0
     });
+    result.quality = r.quality;
+    result.red = `${r.red}; in the answer: ${r.redInAnswer}; voice sent as ${r.audioOutCodec}`;
+    result.screenCapture = r.screenCapture;
   }
 
   async function calleeFull() {
@@ -264,7 +286,8 @@ function start({ role, chat, calls, openChat }) {
     log('connected');
     calls.dev.command({ cmd: 'camera', on: true });
     await until((r) => r.local.camOn, 10000, 'my camera on');
-    await watchTheirMute('callee', 30000);
+    // The caller opens the share picker and shares first: allow for it.
+    await watchTheirMute('callee', 90000);
     await muteRoundTrip('callee', 'caller', 30000);
     const r = await until(
       (x) => x.remoteState.share && x.screen.framesDecoded > 3 && x.camera.framesDecoded > 0 && x.selfTile.inStrip,
@@ -284,7 +307,18 @@ function start({ role, chat, calls, openChat }) {
     const s = await until((x) => x.deviceCheck.micPeak > 0.02 && x.deviceCheck.camPreviewWidth > 0, 15000, 'the settings checks');
     await shotAt('settings', 760, 620);
     calls.dev.command({ cmd: 'settings', open: false });
+    // Look away (minimise) and back.
+    calls.dev.window().minimize();
+    await until((x) => x.watching === false, 10000, 'the window counted as not watched');
+    await mark('callee-hidden');
+    await marked('caller-paused', 20000);
+    calls.dev.window().restore();
+    await until((x) => x.watching === true, 10000, 'the window counted as watched again');
+    await mark('callee-back');
+    await marked('caller-resumed', 20000);
+    const last = await report();
     result.report = { ...r, deviceCheck: s.deviceCheck };
+    result.screenFrame = { width: r.screen.width, height: r.screen.height };
     await mark('callee-done');
     result.endWords = await ended(30000);
     const line = await callLine();
@@ -293,6 +327,11 @@ function start({ role, chat, calls, openChat }) {
       route: r.route === 'direct' || r.route === 'relay',
       remoteShareSeen: Boolean(r.seen.remoteShare),
       camerasBesideTheShare: r.selfTile.inStrip === true,
+      // The caller's capture cap (lowered to 1280x720 for this test, as no
+      // screen here is bigger than 1920x1080): what arrives is no bigger.
+      receivedScreenWithinCap: r.screen.width > 0 && r.screen.width <= 1280 && r.screen.height <= 720,
+      fourLanes: last.lanes === 4 && last.soundLane === true,
+      protoExchanged: last.remoteProto === 1,
       muteRoundTripSeen: Boolean(r.seen.remoteMuteOn && r.seen.remoteMuteOffAfter),
       settingsChecksWork: s.deviceCheck.micPeak > 0.02 && s.deviceCheck.camPreviewWidth > 0,
       cleanHangup: result.endWords === 'Call ended',
@@ -586,9 +625,16 @@ function start({ role, chat, calls, openChat }) {
       clearTimeout(deadline);
       finish(after);
     })
-    .catch((err) => {
+    .catch(async (err) => {
       clearTimeout(deadline);
       result.errors.push(String((err && err.stack) || err));
+      // What the call window looked like when it went wrong.
+      try {
+        const r = result.lastReport ? null : await Promise.race([report(), sleep(3000)]);
+        if (r) result.lastReport = r;
+      } catch {
+        // no window
+      }
       finish();
     });
 }

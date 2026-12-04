@@ -635,3 +635,38 @@ body[data-screen='device-test'] #settings {
 body[data-screen='device-test'] .controls {
   order: 2;
 }
+
+/* Network bars: shown only when fair (two, amber) or poor (one, red). */
+.net__bars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 12px;
+}
+.net__bars i {
+  display: block;
+  width: 3px;
+  border-radius: 1px;
+  background: var(--border);
+}
+.net__bars i:nth-child(1) {
+  height: 5px;
+}
+.net__bars i:nth-child(2) {
+  height: 8px;
+}
+.net__bars i:nth-child(3) {
+  height: 12px;
+}
+.net[data-bars='2'] {
+  color: var(--warn);
+}
+.net[data-bars='2'] .net__bars i:nth-child(-n + 2) {
+  background: var(--warn);
+}
+.net[data-bars='1'] {
+  color: var(--stop);
+}
+.net[data-bars='1'] .net__bars i:nth-child(1) {
+  background: var(--stop);
+}

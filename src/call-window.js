@@ -49,11 +49,25 @@ const timers = { connect: null, disconnect: null, recover: null, stats: null, cl
 let selfHidden = false; // the person hid their own preview (they are still seen)
 let deviceTestMode = false;
 // Reconnect bookkeeping, also what the dev autopilot reports.
-const recon = { reconnectingShown: false, recoveries: 0, restartRequestsSent: 0, restartsFromRequest: 0, iceRestartOffers: 0 };
+const recon = {
+  reconnectingShown: false,
+  recoveries: 0,
+  restartRequestsSent: 0,
+  restartsFromRequest: 0,
+  iceRestartOffers: 0,
+  networkRestarts: 0
+};
 
 // What the dev autopilot reports (call-autotest.js). Nothing reads it in a
 // packaged build.
-const seen = { remoteMuteOn: false, remoteMuteOffAfter: false, remoteCam: false, remoteShare: false };
+const seen = {
+  remoteMuteOn: false,
+  remoteMuteOffAfter: false,
+  remoteCam: false,
+  remoteShare: false,
+  theyStoppedWatching: false,
+  theyCameBack: false
+};
 
 // ── Drawing ────────────────────────────────────────────────────────────────
 
@@ -226,22 +240,34 @@ function stopTone() {
 
 // ── Devices ────────────────────────────────────────────────────────────────
 
+// Every device, INCLUDING Chromium's "default" and "communications" entries:
+// they are how a change of the computer's default (a headset plugged in) is
+// seen. (Until 2026-12-04 they were thrown away, so a new default was never
+// picked up.) The pickers list real devices; "Computer's default" is its own
+// choice and is what is used when nothing was chosen.
+let allDevices = [];
+const PSEUDO = new Set(['default', 'communications']);
+
 async function refreshDevices() {
   try {
-    devices = (await navigator.mediaDevices.enumerateDevices()).filter(
-      (d) => d.deviceId && d.deviceId !== 'default' && d.deviceId !== 'communications'
-    );
+    allDevices = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.deviceId);
   } catch {
-    devices = [];
+    allDevices = [];
   }
+  devices = allDevices.filter((d) => !PSEUDO.has(d.deviceId));
   return devices;
 }
+
+// What the computer's default microphone was when the mic was opened on it.
+let micDefaultKey = null;
 
 function saved(kind) {
   return (view && view.devices && view.devices[kind]) || null;
 }
 
 const MAC_PRIVACY = 'System Settings, Privacy & Security';
+const HANDS_FREE_TIP =
+  'Tip: this Bluetooth headset’s microphone makes everything sound like an old phone. For better sound, pick the computer’s own microphone in Settings and keep the headset for listening.';
 
 async function getMic({ useDefault = false } = {}) {
   const access = await Call.mediaAccess('microphone');
@@ -281,9 +307,12 @@ async function getMic({ useDefault = false } = {}) {
   micTrack.enabled = !muted;
   micTrack.addEventListener('ended', () => deviceGone('mic'));
   noMic = false;
+  // On the computer's default: remember which device that was, to follow it.
+  micDefaultKey = pick.id ? null : R.defaultKey(allDevices, 'audioinput');
   if (lanes) await lanes.audio.sender.replaceTrack(micTrack).catch(() => {});
   if (old && old !== micTrack) old.stop();
   if (pick.fellBack) showNote('Your chosen microphone is not plugged in. Using the computer’s default.');
+  else if (R.isHandsFree(micTrack.label)) showNote(HANDS_FREE_TIP, 12000);
   renderControls();
 }
 
@@ -312,7 +341,9 @@ async function setCamera(on, { useDefault = false } = {}) {
   }
   await refreshDevices();
   const pick = useDefault ? { id: '', fellBack: false } : R.pickDevice(devices, 'videoinput', saved('camera'));
-  const base = { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } };
+  // 720p asked for, 24 frames a second (research 2.6); the sender caps it at
+  // about 1 Mbps (tuneSenders).
+  const base = { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 24, max: 30 } };
   let stream = null;
   try {
     stream = await navigator.mediaDevices.getUserMedia({
@@ -332,10 +363,16 @@ async function setCamera(on, { useDefault = false } = {}) {
   }
   const old = camTrack;
   camTrack = stream.getVideoTracks()[0];
+  // A face: keep it moving, let the size drop under strain.
+  camTrack.contentHint = 'motion';
   camTrack.addEventListener('ended', () => deviceGone('camera'));
   $('local-cam').srcObject = new MediaStream([camTrack]);
   camOn = true;
   if (lanes) await lanes.camera.sender.replaceTrack(camTrack).catch(() => {});
+  // Re-apply the camera's settings with the picture in the lane: settings
+  // applied while the lane was empty left the encoder idle (seen 2026-12-04,
+  // Electron 33: frames 0 until set again).
+  await tuneSenders();
   if (old && old !== camTrack) old.stop();
   if (pick.fellBack) showNote('Your chosen camera is not plugged in. Using the computer’s default.');
   renderControls();
@@ -377,6 +414,12 @@ navigator.mediaDevices.addEventListener('devicechange', async () => {
     await applySpeaker('');
   }
   if (micTrack && micTrack.readyState === 'ended') deviceGone('mic');
+  // On the computer's default, and the default changed (a headset plugged
+  // in or out): follow it, as Teams does.
+  else if (micTrack && micDefaultKey !== null && R.defaultKey(allDevices, 'audioinput') !== micDefaultKey) {
+    showNote('The computer’s default microphone changed. Switched to it.');
+    await getMic({ useDefault: true });
+  }
   if (!$('settings').hidden) fillSettings();
 });
 
@@ -386,7 +429,9 @@ function fillSelect(select, kind, currentId) {
   select.replaceChildren();
   const def = document.createElement('option');
   def.value = '';
-  def.textContent = 'Computer’s default';
+  const sysDefault = allDevices.find((d) => d.kind === kind && d.deviceId === 'default');
+  const now = sysDefault && sysDefault.label ? sysDefault.label.replace(/^Default\s*-\s*/i, '') : '';
+  def.textContent = now ? `Computer’s default (${now})` : 'Computer’s default';
   select.append(def);
   let n = 0;
   for (const d of devices.filter((x) => x.kind === kind)) {
@@ -505,7 +550,14 @@ async function startChecks() {
   if (stale()) return stopChecks();
   if (mic) {
     startMeter(mic);
-    setStatus('mic-status', muted ? 'You are muted in the call, but the bar still shows what the microphone hears.' : 'Speak and the bar moves.');
+    setStatus(
+      'mic-status',
+      R.isHandsFree(mic.label)
+        ? HANDS_FREE_TIP
+        : muted
+          ? 'You are muted in the call, but the bar still shows what the microphone hears.'
+          : 'Speak and the bar moves.'
+    );
   }
 
   // Speaker: there is always the computer's default; say if none is listed.
@@ -733,6 +785,14 @@ async function openPicker() {
   })().catch(() => {});
 }
 
+// A shared screen is captured at most 1920x1080, 15 frames a second:
+// readable text, light on the computer (research 2.5). Developers can lower
+// the cap to prove it is honoured on a PC whose screens are no bigger.
+function shareMax() {
+  const m = /^(\d+)x(\d+)$/.exec(String((view && view.dev && view.dev.shareMax) || ''));
+  return m ? { width: Number(m[1]), height: Number(m[2]) } : { width: 1920, height: 1080 };
+}
+
 async function shareSource(id) {
   $('picker').hidden = true;
   if (!lanes) return;
@@ -743,7 +803,10 @@ async function shareSource(id) {
   }
   let stream;
   try {
-    stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 15, max: 30 } }, audio: false });
+    stream = await navigator.mediaDevices.getDisplayMedia({
+      video: { width: { max: shareMax().width }, height: { max: shareMax().height }, frameRate: { ideal: 15, max: 15 } },
+      audio: false
+    });
   } catch {
     showNote('Could not share that screen or window.');
     return;
@@ -758,6 +821,7 @@ async function shareSource(id) {
   sharing = true;
   renderControls();
   sendState();
+  tuneSenders();
 }
 
 async function stopShare() {
@@ -767,6 +831,7 @@ async function stopShare() {
   sharing = false;
   renderControls();
   sendState();
+  tuneSenders();
 }
 
 // ── The connection ─────────────────────────────────────────────────────────
@@ -781,12 +846,36 @@ function sendDc(msg) {
   }
 }
 
+// The data channel's own little protocol. Every message is { t, ... }; the
+// first "state" carries proto, so a newer Launcher knows what this one
+// speaks. Unknown types and unknown keys are ignored, never an error.
+//   state  { mute, cam, share, proto }   what I am sending
+//   watch  { cam, screen }               whether I am looking (window shown)
+//   net    { level }                      my own connection: good|fair|poor
+//   bye    {}                             I hung up
+const PROTO = 1;
+let remoteProto = null;
+let protoSent = false;
+
 function sendState() {
-  sendDc({ t: 'state', mute: muted || noMic, cam: camOn, share: sharing });
+  const msg = { t: 'state', mute: muted || noMic, cam: camOn, share: sharing };
+  if (!protoSent && dc && dc.readyState === 'open') {
+    msg.proto = PROTO;
+    protoSent = true;
+  }
+  sendDc(msg);
+}
+
+function sendWatch() {
+  sendDc({ t: 'watch', cam: watching, screen: watching });
 }
 
 function wireDataChannel() {
-  dc.addEventListener('open', sendState);
+  dc.addEventListener('open', () => {
+    sendState();
+    sendWatch();
+    if (net.mine) sendDc({ t: 'net', level: net.mine });
+  });
   dc.addEventListener('message', (event) => {
     let msg = null;
     try {
@@ -796,6 +885,7 @@ function wireDataChannel() {
     }
     if (!msg || typeof msg !== 'object') return;
     if (msg.t === 'state') {
+      if (Number.isFinite(msg.proto)) remoteProto = msg.proto;
       const was = remote.mute;
       remote = { mute: msg.mute === true, cam: msg.cam === true, share: msg.share === true };
       if (remote.mute) seen.remoteMuteOn = true;
@@ -803,19 +893,197 @@ function wireDataChannel() {
       if (remote.cam) seen.remoteCam = true;
       if (remote.share) seen.remoteShare = true;
       renderStage();
+    } else if (msg.t === 'watch') {
+      // They are not looking (window minimised): stop sending them pictures.
+      theyWatch = { cam: msg.cam !== false, screen: msg.screen !== false };
+      seen.theyStoppedWatching = seen.theyStoppedWatching || !theyWatch.cam;
+      if (seen.theyStoppedWatching && theyWatch.cam) seen.theyCameBack = true;
+      tuneSenders();
+    } else if (msg.t === 'net') {
+      if (['good', 'fair', 'poor'].includes(msg.level)) net.theirs = msg.level;
+      renderNet();
     } else if (msg.t === 'bye') {
       Call.remoteBye();
     }
   });
 }
 
+// What I receive, kept per person and kind rather than as "lanes 0 to 2
+// belong to the other person", so a call with more people can reuse this
+// window later. One person today.
+const remoteTracks = new Map(); // identityId -> { audio, camera, screen, sound }
+
 function attachRemote() {
-  $('remote-audio').srcObject = new MediaStream([lanes.audio.receiver.track]);
-  const cam = new MediaStream([lanes.camera.receiver.track]);
+  const who = (view.other && view.other.identityId) || 'peer';
+  remoteTracks.set(who, {
+    audio: lanes.audio.receiver.track,
+    camera: lanes.camera.receiver.track,
+    screen: lanes.screen.receiver.track,
+    sound: lanes.sound ? lanes.sound.receiver.track : null
+  });
+  const t = remoteTracks.get(who);
+  $('remote-audio').srcObject = new MediaStream([t.audio]);
+  const cam = new MediaStream([t.camera]);
   $('remote-cam').srcObject = cam;
   $('remote-cam-small').srcObject = cam;
-  $('remote-screen').srcObject = new MediaStream([lanes.screen.receiver.track]);
+  $('remote-screen').srcObject = new MediaStream([t.screen]);
   applySpeaker(speakerId);
+}
+
+// ── Sending well ───────────────────────────────────────────────────────────
+// (research note 2026-12-04, sections 2.5 to 2.7)
+//   voice: high priority, so it wins any fight for bandwidth
+//   camera: about 1 Mbps, 24 frames a second; while I share my screen, 300
+//     kbps at half size and low priority
+//   screen: keep it sharp (resolution over smoothness), 2.5 Mbps, 15 frames,
+//     high priority
+// Lanes the other side is not looking at (window minimised) are paused.
+
+let watching = true; // is my call window on screen (not minimised or hidden)?
+let theyWatch = { cam: true, screen: true }; // are they?
+let autoPausedCam = false;
+
+async function tune(sender, edit) {
+  if (!sender) return;
+  try {
+    const p = sender.getParameters();
+    if (!p.encodings || p.encodings.length === 0) p.encodings = [{}];
+    edit(p, p.encodings[0]);
+    await sender.setParameters(p);
+  } catch (err) {
+    console.error('setParameters failed', err && err.message);
+  }
+}
+
+async function tuneSenders() {
+  if (!lanes || !connectedOnce) return; // encodings exist once negotiated
+  await tune(lanes.audio.sender, (p, e) => {
+    e.priority = 'high';
+    e.networkPriority = 'high';
+  });
+  await tune(lanes.camera.sender, (p, e) => {
+    e.active = theyWatch.cam;
+    if (sharing) {
+      e.maxBitrate = 300000;
+      e.scaleResolutionDownBy = 2;
+      e.maxFramerate = 15;
+      e.priority = 'low';
+      e.networkPriority = 'low';
+    } else {
+      e.maxBitrate = 1000000;
+      e.scaleResolutionDownBy = 1;
+      e.maxFramerate = 24;
+      e.priority = 'medium';
+      e.networkPriority = 'medium';
+    }
+  });
+  await tune(lanes.screen.sender, (p, e) => {
+    p.degradationPreference = 'maintain-resolution';
+    e.active = theyWatch.screen;
+    e.maxBitrate = 2500000;
+    e.maxFramerate = 15;
+    e.priority = 'high';
+    e.networkPriority = 'high';
+    // If the capture came in bigger than 1920 wide (the size cap not
+    // honoured), scale it down here instead.
+    const w = screenTrack ? screenTrack.getSettings().width || 0 : 0;
+    e.scaleResolutionDownBy = w > shareMax().width ? w / shareMax().width : 1;
+  });
+}
+
+// Voice with RED (redundant copies, survives heavy loss) where this
+// Chromium has it; never fails a call over it.
+let red = 'not tried';
+function preferRed(transceiver) {
+  try {
+    const caps = RTCRtpSender.getCapabilities && RTCRtpSender.getCapabilities('audio');
+    const codecs = (caps && caps.codecs) || [];
+    const reds = codecs.filter((c) => /red/i.test(c.mimeType));
+    if (reds.length === 0 || typeof transceiver.setCodecPreferences !== 'function') {
+      red = 'not supported';
+      return;
+    }
+    transceiver.setCodecPreferences([...reds, ...codecs.filter((c) => !/red/i.test(c.mimeType))]);
+    red = 'asked';
+  } catch (err) {
+    red = 'skipped';
+    console.error('RED skipped', err && err.message);
+  }
+}
+
+// ── Measuring the call ─────────────────────────────────────────────────────
+
+const net = { mine: null, theirs: null };
+let samples = [];
+let lastSample = null;
+
+async function sampleQuality() {
+  if (!pc || torndown || !lanes) return;
+  let reports;
+  try {
+    reports = [...(await pc.getStats()).values()];
+  } catch {
+    return;
+  }
+  const mids = { audio: lanes.audio.mid, camera: lanes.camera.mid, screen: lanes.screen.mid };
+  const sample = R.sampleFromStats(reports, lastSample, mids);
+  lastSample = sample;
+  samples.push(sample);
+  if (samples.length > 900) samples = samples.slice(-900); // half an hour of readings
+  const r = R.routeFromStats(reports);
+  if (r && r !== route) {
+    route = r;
+    renderStage();
+  }
+  if (sample.audioCodec === 'red') red = 'in use';
+  Call.stats({ route, quality: R.summariseQuality(samples) });
+  // My own connection, and tell them.
+  const level = R.recentLevel(samples);
+  if (level && level !== net.mine) {
+    net.mine = level;
+    sendDc({ t: 'net', level });
+  }
+  renderNet();
+  // A starved uplink: drop my camera, keep the voice.
+  if (camOn && !autoPausedCam && R.shouldPauseCamera(samples)) {
+    autoPausedCam = true;
+    await setCamera(false);
+    showNote('Camera paused: your connection is weak. Your voice keeps going. Turn the camera back on when it is better.', 0);
+  }
+}
+
+function renderNet() {
+  const el = $('net');
+  const worst = [net.mine, net.theirs].includes('poor') ? 'poor' : [net.mine, net.theirs].includes('fair') ? 'fair' : null;
+  const words = R.weakWords(net.mine, net.theirs, view && view.other && view.other.name);
+  const live = view && view.state === 'active';
+  el.hidden = !(live && worst && words);
+  if (el.hidden) return;
+  el.dataset.bars = String(R.bars(worst));
+  $('net-words').textContent = words;
+}
+
+// The window minimised or hidden: they stop sending me pictures until I am
+// back. Told by main from the window's minimise / restore / hide / show, NOT
+// the page's visibilitychange: on Windows a call window merely covered by
+// another window counts as hidden there, and the pictures would stop while
+// the person might be about to look.
+function setWatching(on) {
+  if (watching === on) return;
+  watching = on;
+  sendWatch();
+}
+
+// The network changed (Wi-Fi to cable, back online): find a new route now
+// rather than wait for the old one to be noticed dead.
+function networkChanged() {
+  if (!connectedOnce || torndown) return;
+  recon.networkRestarts += 1;
+  signalChain = signalChain.then(restart);
+}
+window.addEventListener('online', networkChanged);
+if (navigator.connection && typeof navigator.connection.addEventListener === 'function') {
+  navigator.connection.addEventListener('change', networkChanged);
 }
 
 async function applyLocalTracks() {
@@ -863,8 +1131,13 @@ function startPeer() {
     lanes = {
       audio: pc.addTransceiver('audio', { direction: 'sendrecv' }),
       camera: pc.addTransceiver('video', { direction: 'sendrecv' }),
-      screen: pc.addTransceiver('video', { direction: 'sendrecv' })
+      screen: pc.addTransceiver('video', { direction: 'sendrecv' }),
+      // Reserved for sharing computer sound (not built): made now, in this
+      // place, so a later Launcher can use it without changing the call's
+      // shape. Left empty.
+      sound: pc.addTransceiver('audio', { direction: 'sendrecv' })
     };
+    preferRed(lanes.audio);
     attachRemote();
     renderControls();
     signalChain = signalChain.then(async () => {
@@ -891,8 +1164,10 @@ async function handleSignal(s) {
     await pc.setRemoteDescription(s.payload);
     if (!lanes) {
       const t = pc.getTransceivers();
-      lanes = { audio: t[0], camera: t[1], screen: t[2] };
-      for (const x of t.slice(0, 3)) x.direction = 'sendrecv';
+      lanes = { audio: t[0], camera: t[1], screen: t[2], sound: t[3] || null };
+      for (const x of t.slice(0, 4)) x.direction = 'sendrecv';
+      // RED on the callee's side too: after the offer, before the answer.
+      preferRed(lanes.audio);
       attachRemote();
       await applyLocalTracks();
     }
@@ -931,8 +1206,11 @@ async function readRoute() {
 }
 
 function showReconnecting(on) {
+  const was = !$('reconnecting').hidden;
   $('reconnecting').hidden = !on;
   if (on) recon.reconnectingShown = true;
+  // Main polls at the set-up rate while this shows.
+  if (was !== on) Call.stats({ reconnecting: on });
 }
 
 // The 30 s give-up, shortened only by the developers' smoke test.
@@ -955,8 +1233,6 @@ async function restart() {
   const now = Date.now();
   if (now - lastRestartAt < 3000) return;
   lastRestartAt = now;
-  reconnects += 1;
-  Call.stats({ reconnects });
   if (view.role === 'caller') {
     recon.iceRestartOffers += 1;
     await makeOffer(true).catch((err) => console.error('restart offer failed', err));
@@ -993,7 +1269,12 @@ async function onIceState() {
   if (!pc || torndown) return;
   const s = pc.iceConnectionState;
   if (s === 'connected' || s === 'completed') {
-    if (connectedOnce && (timers.recover || !$('reconnecting').hidden)) recon.recoveries += 1;
+    // reconnects: how many times the call dropped and came back (on either
+    // side's initiative), which is what the end record counts.
+    if (connectedOnce && (timers.recover || !$('reconnecting').hidden)) {
+      recon.recoveries += 1;
+      reconnects += 1;
+    }
     recovered();
     route = (await readRoute()) || route || 'direct';
     if (!connectedOnce) {
@@ -1002,14 +1283,8 @@ async function onIceState() {
       Call.connected({ route });
       sendState();
       setTimeout(prefetchSources, 1500);
-      timers.stats = setInterval(async () => {
-        const r = await readRoute();
-        if (r && r !== route) {
-          route = r;
-          Call.stats({ route });
-          renderStage();
-        }
-      }, 5000);
+      tuneSenders();
+      timers.stats = setInterval(sampleQuality, R.SAMPLE_MS);
     } else {
       Call.stats({ route, reconnects });
     }
@@ -1075,7 +1350,12 @@ $('test-done').addEventListener('click', () => Call.close());
 $('close').addEventListener('click', () => Call.close());
 $('open-chat').addEventListener('click', () => Call.openChat());
 $('mute').addEventListener('click', () => setMuted(!muted));
-$('camera').addEventListener('click', () => setCamera(!camOn));
+$('camera').addEventListener('click', () => {
+  // The person's own choice ends an automatic pause.
+  if (autoPausedCam && !camOn) showNote('');
+  autoPausedCam = false;
+  setCamera(!camOn);
+});
 $('share').addEventListener('click', () => (sharing ? stopShare() : openPicker()));
 $('settings-btn').addEventListener('click', () => ($('settings').hidden ? openSettings() : closeSettings()));
 $('picker-close').addEventListener('click', () => ($('picker').hidden = true));
@@ -1147,7 +1427,20 @@ Call.onCommand(async (command) => {
       hangUp();
       break;
     case 'report':
-      Call.autotestReport(await autotestReport());
+      try {
+        const rr = await autotestReport();
+        Call.autotestReport(rr);
+      } catch (err) {
+        Call.autotestReport({ error: String((err && err.stack) || err) });
+      }
+      break;
+    // The laptop woke from sleep (main's powerMonitor): find a route now.
+    case 'restart-now':
+      networkChanged();
+      break;
+    // Main saw the window minimised / restored / hidden / shown.
+    case 'visibility':
+      setWatching(command.visible === true);
       break;
     case 'hide-self':
       selfHidden = command.on === true;
@@ -1170,6 +1463,32 @@ async function inbound(receiver) {
   return null;
 }
 
+async function sentCodec(sender) {
+  try {
+    const report = await sender.getStats();
+    const all = [...report.values()];
+    const out = all.find((r) => r.type === 'outbound-rtp');
+    const codec = out && all.find((r) => r.id === out.codecId);
+    return codec ? `${codec.mimeType} pt${codec.payloadType}` : null;
+  } catch {
+    return null;
+  }
+}
+
+async function outbound(sender) {
+  try {
+    const report = await sender.getStats();
+    for (const r of report.values()) {
+      if (r.type === 'outbound-rtp') {
+        return { framesEncoded: r.framesEncoded || 0, bytesSent: r.bytesSent || 0, limitation: r.qualityLimitationReason || '', frameWidth: r.frameWidth || 0 };
+      }
+    }
+  } catch {
+    // none yet
+  }
+  return null;
+}
+
 async function autotestReport() {
   const out = {
     connected: connectedOnce,
@@ -1182,6 +1501,22 @@ async function autotestReport() {
     iceState: pc ? pc.iceConnectionState : null,
     routeLabel: shownRouteLabel,
     recon: { ...recon },
+    lanes: pc ? pc.getTransceivers().length : 0,
+    soundLane: Boolean(lanes && lanes.sound && lanes.sound.mid !== null),
+    remoteProto,
+    red,
+    redInAnswer: Boolean(pc && pc.currentRemoteDescription && pc.currentLocalDescription && /a=rtpmap:\d+ red\/48000/i.test((view.role === 'caller' ? pc.currentRemoteDescription : pc.currentLocalDescription).sdp)),
+    watching,
+    theyWatch: { ...theyWatch },
+    cameraSenderActive: lanes ? (lanes.camera.sender.getParameters().encodings[0] || {}).active !== false : null,
+    screenSenderActive: lanes ? (lanes.screen.sender.getParameters().encodings[0] || {}).active !== false : null,
+    screenCapture: screenTrack ? { width: screenTrack.getSettings().width, height: screenTrack.getSettings().height, frameRate: screenTrack.getSettings().frameRate } : null,
+    shareMax: shareMax(),
+    quality: R.summariseQuality(samples),
+    cameraOut: lanes ? await outbound(lanes.camera.sender) : null,
+    audioOutCodec: lanes ? await sentCodec(lanes.audio.sender) : null,
+    net: { ...net },
+    netShown: !$('net').hidden,
     picker: pickerTimings,
     selfTile: { shown: !$('self-tile').hidden, inStrip: $('self-tile').parentNode === $('strip') },
     deviceCheck: {

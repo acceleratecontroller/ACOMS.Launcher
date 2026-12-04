@@ -202,7 +202,24 @@ or one window from the pictures; **Stop sharing** is always there while you
 share), **Settings** (which microphone, speaker and camera; remembered for next
 time) and **Hang up**. A voice call can turn the camera on part way through and
 a video call can turn it off. Their shared screen takes the big picture, with
-their camera small in the corner. Computer sound is not shared.
+the camera pictures in a strip beside it (below it in a narrow window), so
+nothing covers what they share. **Hide** on your own picture takes it away
+(they still see you); **Show my preview** brings it back. Computer sound is
+not shared.
+
+**Check microphone and camera** (under your name in chat, and in a call's
+Settings) shows a level bar that moves when you speak, plays a test sound on
+the speaker you pick, and shows your camera, with plain words if one is
+missing or blocked. If nothing is picked the computer's default is used, and
+the call follows it when you plug a headset in. A Bluetooth headset's
+"Hands-Free" microphone gets a tip: it makes everything sound like an old
+phone.
+
+When the connection is weak a small set of bars says whose it is ("Your
+connection is weak" or "JD's connection is weak"). Voice comes first: on a
+starved connection your camera pauses by itself (turn it back on when it is
+better), and while your call window is minimised the other side stops
+sending you pictures.
 
 Every call leaves a line in the conversation: "Voice call, 12 min", "Missed
 video call". A call you missed also pops up, with **Call back** on the line.
@@ -228,14 +245,27 @@ both were. A small **Direct** or **Relayed** label in the call says which way
 the call went.
 
 The screen stays awake during a call. Closing the call window hangs up, and
-quitting the Launcher mid-call ends the call properly first.
+quitting the Launcher mid-call ends the call properly first. An update that
+is ready waits until the call ends, then installs.
+
+**Windows Firewall** may ask "Do you want to allow public and private networks
+to access this app?" the first time a computer makes or takes a call: the
+call opens network ports for a direct connection. Allow needs an
+administrator. Cancel blocks incoming connections to the Launcher only; calls
+are expected to still connect (each side's outgoing traffic is allowed, and the
+relay, once switched on, needs only outgoing traffic), but this has not yet
+been tried between two real PCs.
 
 For developers: `node scripts/call-smoke.js` runs two Launchers from source on
-one PC against a fake Controller (`test/fake-controller.js`) with Chromium's fake
-camera and microphone, and proves a full call (ring, answer, camera, screen
-share, mute, hang up) plus decline, cancel, missed and busy. It does not prove
-two computers on different networks, the relay, macOS permissions or real
-headsets and cameras.
+one PC with Chromium's fake camera and microphone, against the fake Controller
+(`test/fake-controller.js`) or, with `CALL_SERVER=controller`, ACOMS.Controller's
+real call routes (its `npm run calls:dev`). It proves a full call (ring, answer,
+camera, screen share, mute, look away, hang up, quality numbers), decline,
+cancel, missed, busy, quitting mid-call and the device check; with a local relay
+(node-turn) it proves relayed calls, "Could not connect" and recovery after the
+relay drops (fake Controller only). It does not prove two computers on
+different networks, Cloudflare's relay, macOS permissions, or real headsets and
+cameras.
 
 ## Tasks
 

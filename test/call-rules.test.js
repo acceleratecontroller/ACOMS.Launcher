@@ -188,3 +188,84 @@ test('devices: same id, else same name, else the default', () => {
   assert.deepStrictEqual(R.pickDevice(devices, 'audioinput', { id: 'gone', label: 'Old headset' }), { id: '', fellBack: true });
   assert.deepStrictEqual(R.pickDevice(devices, 'videoinput', null), { id: '', fellBack: false });
 });
+
+// ── Round 2b: quality, network words, devices ──────────────────────────────
+
+test('poll at the set-up rate while reconnecting', () => {
+  assert.strictEqual(R.pollDelayMs('active', true), 500);
+  assert.strictEqual(R.pollDelayMs('active', false), 1500);
+});
+
+test('quality levels use the research bands', () => {
+  assert.strictEqual(R.qualityLevel({ rttMs: 40, lossPct: 0, jitterMs: 5 }), 'good');
+  assert.strictEqual(R.qualityLevel({ rttMs: 200, lossPct: 0, jitterMs: 5 }), 'fair');
+  assert.strictEqual(R.qualityLevel({ rttMs: 40, lossPct: 2, jitterMs: 5 }), 'fair');
+  assert.strictEqual(R.qualityLevel({ rttMs: 301, lossPct: 0, jitterMs: 5 }), 'poor');
+  assert.strictEqual(R.qualityLevel({ rttMs: 40, lossPct: 3.5 }), 'poor');
+  assert.strictEqual(R.qualityLevel({ jitterMs: 51 }), 'poor');
+  assert.strictEqual(R.qualityLevel({}), null);
+  // Over the last samples, not one bad reading.
+  const s = [{ rttMs: 40 }, { rttMs: 40 }, { rttMs: 40 }, { rttMs: 40 }, { rttMs: 900 }];
+  assert.strictEqual(R.recentLevel(s), 'fair');
+});
+
+test('weak-connection words say whose network it is', () => {
+  assert.strictEqual(R.weakWords('poor', 'good', 'JD Test'), 'Your connection is weak');
+  assert.strictEqual(R.weakWords('good', 'poor', 'JD Test'), "JD's connection is weak");
+  assert.strictEqual(R.weakWords('good', 'fair', 'JD Test'), "JD's connection is a bit weak");
+  assert.strictEqual(R.weakWords('good', 'good', 'JD Test'), '');
+  assert.deepStrictEqual(['good', 'fair', 'poor', null].map(R.bars), [0, 2, 1, 0]);
+});
+
+test('a sample from getStats, and the end summary in the server shape', () => {
+  const reports = (lost, got) => [
+    { id: 'T', type: 'transport', selectedCandidatePairId: 'P' },
+    { id: 'P', type: 'candidate-pair', localCandidateId: 'L', currentRoundTripTime: 0.08, availableOutgoingBitrate: 900000 },
+    { id: 'L', type: 'local-candidate', candidateType: 'relay', relayProtocol: 'tcp' },
+    { id: 'A', type: 'inbound-rtp', kind: 'audio', mid: '0', packetsLost: lost, packetsReceived: got, jitter: 0.012, concealedSamples: 480, totalSamplesReceived: 48000, codecId: 'C1' },
+    { id: 'C1', type: 'codec', mimeType: 'audio/red' },
+    { id: 'V', type: 'inbound-rtp', kind: 'video', mid: '1', freezeCount: 2, codecId: 'C2' },
+    { id: 'C2', type: 'codec', mimeType: 'video/VP8' },
+    { id: 'O', type: 'outbound-rtp', kind: 'video', mid: '1', qualityLimitationReason: 'bandwidth', encoderImplementation: 'libvpx' }
+  ];
+  const mids = { audio: '0', camera: '1', screen: '2' };
+  const one = R.sampleFromStats(reports(0, 100), null, mids);
+  const two = R.sampleFromStats(reports(5, 195), one, mids);
+  assert.strictEqual(Math.round(two.rttMs), 80);
+  assert.strictEqual(two.lossPct, 5); // 5 lost of 100 since the last sample
+  assert.strictEqual(Math.round(two.jitterMs), 12);
+  assert.strictEqual(two.relayProtocol, 'tcp');
+  assert.strictEqual(two.audioCodec, 'red');
+  assert.strictEqual(two.limitation, 'bandwidth');
+  const q = R.summariseQuality([one, two]);
+  assert.ok(Object.keys(q).length <= 20);
+  for (const v of Object.values(q)) assert.ok(typeof v === 'number' || (typeof v === 'string' && v.length <= 40));
+  assert.strictEqual(q.relayProtocol, 'tcp');
+  assert.strictEqual(q.encoder, 'libvpx');
+  assert.strictEqual(q.freezes, 2);
+  assert.strictEqual(q.concealedPct, 1);
+  assert.strictEqual(q.limitation, 'bandwidth');
+  // And it rides in the end stats, cleaned.
+  const end = R.endStats({ startedAt: 0, connectedAt: 10, endedAt: 2010, quality: { ...q, 'bad key': 1, long: 'x'.repeat(80) } });
+  assert.strictEqual(end.quality['bad key'], undefined);
+  assert.strictEqual(end.quality.long.length, 40);
+});
+
+test('my camera pauses on a starved uplink, not on one bad sample', () => {
+  const starved = { limitation: 'bandwidth', outKbps: 90, rttMs: 60 };
+  const fine = { limitation: 'none', outKbps: 2000, rttMs: 60 };
+  assert.strictEqual(R.shouldPauseCamera([starved, starved, starved, starved, starved]), true);
+  assert.strictEqual(R.shouldPauseCamera([fine, starved, starved, starved, starved]), false);
+  assert.strictEqual(R.shouldPauseCamera([starved]), false);
+  const poor = { rttMs: 400 };
+  assert.strictEqual(R.shouldPauseCamera([poor, poor, poor, poor, poor]), true);
+});
+
+test('Bluetooth hands-free microphones and following the default', () => {
+  assert.strictEqual(R.isHandsFree('Headset (WH-1000XM4 Hands-Free AG Audio)'), true);
+  assert.strictEqual(R.isHandsFree('Microphone (Realtek Audio)'), false);
+  const a = [{ kind: 'audioinput', deviceId: 'default', groupId: 'g1', label: 'Default - Mic' }];
+  const b = [{ kind: 'audioinput', deviceId: 'default', groupId: 'g2', label: 'Default - Headset' }];
+  assert.notStrictEqual(R.defaultKey(a, 'audioinput'), R.defaultKey(b, 'audioinput'));
+  assert.strictEqual(R.defaultKey([], 'audioinput'), '');
+});

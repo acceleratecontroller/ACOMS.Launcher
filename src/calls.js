@@ -80,7 +80,8 @@ function devOptions() {
     forceRelay: process.env.ACOMS_CALL_FORCE_RELAY === '1',
     giveUpMs: Number.isFinite(ms) && ms > 0 ? ms : null,
     noSelfRestart: process.env.ACOMS_CALL_NO_SELF_RESTART === '1',
-    noRestartRequest: process.env.ACOMS_CALL_NO_RESTART_REQUEST === '1'
+    noRestartRequest: process.env.ACOMS_CALL_NO_RESTART_REQUEST === '1',
+    shareMax: process.env.ACOMS_CALL_SHARE_MAX || null
   };
 }
 
@@ -117,7 +118,8 @@ function newCall({ role, call = null, other, video, state, words }) {
     cancelPending: false,
     closeTimer: null,
     blocker: null,
-    stats: { startedAt: null, connectedAt: null, route: null, reconnects: 0 }
+    reconnecting: false,
+    stats: { startedAt: null, connectedAt: null, route: null, reconnects: 0, quality: null }
   };
 }
 
@@ -181,7 +183,8 @@ function currentStats(c) {
     connectedAt: c.stats.connectedAt,
     endedAt: Date.now(),
     route: c.stats.route,
-    reconnects: c.stats.reconnects
+    reconnects: c.stats.reconnects,
+    quality: c.stats.quality
   });
 }
 
@@ -240,6 +243,13 @@ function ensureWindow() {
       store.setCallWindowSize({ width, height });
     }, 600);
   });
+  // Minimised or hidden: the other side stops sending pictures until it is
+  // back (the page's own visibilitychange can lag; this is the sure signal).
+  for (const [evt, visible] of [['minimize', false], ['hide', false], ['restore', true], ['show', true]]) {
+    me.on(evt, () => {
+      if (winReady && !me.isDestroyed()) me.webContents.send('call:command', { cmd: 'visibility', visible });
+    });
+  }
   // Closing the window is hanging up (or declining, or cancelling).
   me.on('close', () => {
     if (cur && !isOver(cur)) hangup();
@@ -334,7 +344,7 @@ function schedulePoll(c, ms) {
   clearTimeout(c.pollTimer);
   if (cur !== c || isOver(c) || !c.call) return;
   if (c.state === 'incoming-ringing' && c.pollUnsupported) return; // sync watches it instead
-  c.pollTimer = setTimeout(() => pollOnce(c), ms === undefined ? R.pollDelayMs(c.state) : ms);
+  c.pollTimer = setTimeout(() => pollOnce(c), ms === undefined ? R.pollDelayMs(c.state, c.reconnecting) : ms);
 }
 
 async function pollOnce(c) {
@@ -369,9 +379,17 @@ function deliver(c, signals) {
   else c.inbox.push(...signals);
 }
 
+// Offers, answers and restart requests go at once; network addresses
+// (candidates, which come in bursts) are gathered for 250 ms.
 function queueSignal(c, kind, payload) {
   if (cur !== c || isOver(c)) return;
   c.outbox.push({ kind, payload });
+  if (kind !== 'candidate') {
+    clearTimeout(c.flushTimer);
+    c.flushTimer = null;
+    flush(c);
+    return;
+  }
   if (!c.flushTimer) c.flushTimer = setTimeout(() => flush(c), R.SIGNAL_BATCH_MS);
 }
 
@@ -388,7 +406,11 @@ async function flush(c) {
   try {
     for (let i = 0; i < batches.length; i += 1) {
       const res = await request(callPath(c, 'signal'), { method: 'POST', body: { deviceId, signals: batches[i] } });
-      if (res.ok) continue;
+      if (res.ok) {
+        // The other side's reply is likely on its way: look straight away.
+        schedulePoll(c, 0);
+        continue;
+      }
       if ([400, 403, 404, 409, 413].includes(res.httpStatus)) {
         return; // refused for good: the poll will say why
       }
@@ -728,6 +750,11 @@ function registerIpc() {
     if (!fromWindow(event) || !cur || !info) return;
     if (info.route === 'direct' || info.route === 'relay') cur.stats.route = info.route;
     if (Number.isFinite(info.reconnects)) cur.stats.reconnects = info.reconnects;
+    if (info.quality && typeof info.quality === 'object') cur.stats.quality = R.cleanQuality(info.quality);
+    if (typeof info.reconnecting === 'boolean' && info.reconnecting !== cur.reconnecting) {
+      cur.reconnecting = info.reconnecting;
+      if (cur.reconnecting) schedulePoll(cur, 0); // set-up messages are flying again
+    }
   });
   ipcMain.on('call:close', (event) => {
     if (fromWindow(event) && win && !win.isDestroyed()) win.close();
@@ -830,6 +857,14 @@ function setupSession() {
 // ── Lifecycle ──────────────────────────────────────────────────────────────
 
 function init(opts) {
+  try {
+    // A laptop woke up mid-call: its network routes are probably stale.
+    require('electron').powerMonitor.on('resume', () => {
+      if (cur && cur.state === 'active' && win && winReady) win.webContents.send('call:command', { cmd: 'restart-now' });
+    });
+  } catch {
+    // powerMonitor unavailable: the 4 s grace still covers it.
+  }
   request = opts.request;
   chatSnapshot = opts.chatSnapshot || chatSnapshot;
   openChatAt = opts.openChatAt || openChatAt;

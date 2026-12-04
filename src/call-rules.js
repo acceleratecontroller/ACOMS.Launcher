@@ -41,7 +41,10 @@
 
   const STATES = ['idle', 'outgoing-ringing', 'incoming-ringing', 'connecting', 'active', 'ended'];
 
-  function pollDelayMs(state) {
+  // reconnecting: the call window says the connection dropped; set-up
+  // messages are flying again, so poll at the set-up rate.
+  function pollDelayMs(state, reconnecting = false) {
+    if (state === 'active' && reconnecting) return POLL_SETUP_MS;
     if (state === 'active') return POLL_ACTIVE_MS;
     if (state === 'incoming-ringing') return POLL_RINGING_IN_MS;
     return POLL_SETUP_MS;
@@ -301,19 +304,215 @@
   }
 
   // What goes to the server with "end": { connected, route, setupMs,
-  // durationS, reconnects }.
-  function endStats({ connectedAt = null, startedAt = null, endedAt = Date.now(), route = null, reconnects = 0 } = {}) {
+  // durationS, reconnects, quality? }.
+  function endStats({ connectedAt = null, startedAt = null, endedAt = Date.now(), route = null, reconnects = 0, quality = null } = {}) {
     const connected = Number.isFinite(connectedAt);
-    return {
+    const out = {
       connected,
       route: connected && (route === 'direct' || route === 'relay') ? route : null,
       setupMs: connected && Number.isFinite(startedAt) ? Math.max(0, Math.round(connectedAt - startedAt)) : null,
       durationS: connected ? Math.max(0, Math.round((endedAt - connectedAt) / 1000)) : 0,
       reconnects: Math.max(0, Math.round(Number(reconnects) || 0))
     };
+    const q = cleanQuality(quality);
+    if (q) out.quality = q;
+    return out;
+  }
+
+  // ── Call quality ─────────────────────────────────────────────────────────
+  // Measured every 2 seconds from getStats (call-window.js), summarised into
+  // the end record as stats.quality: a flat object of at most 20 keys, each
+  // a number or a string of at most 40 characters (what Controller keeps).
+
+  const QUALITY_MAX_KEYS = 20;
+  const QUALITY_MAX_STRING = 40;
+  const SAMPLE_MS = 2000;
+  // Good: RTT under 150 ms, loss under 1 %, jitter under 20 ms. Poor: RTT
+  // over 300 ms, loss over 3 % or jitter over 50 ms. Between is fair.
+  // (Telnyx's bands; research note 2026-12-04, section 2.4.)
+  const GOOD = { rttMs: 150, lossPct: 1, jitterMs: 20 };
+  const POOR = { rttMs: 300, lossPct: 3, jitterMs: 50 };
+
+  function cleanQuality(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const out = {};
+    let n = 0;
+    for (const [k, v] of Object.entries(raw)) {
+      if (n >= QUALITY_MAX_KEYS) break;
+      if (!/^[A-Za-z0-9_]{1,40}$/.test(k)) continue;
+      if (typeof v === 'number' && Number.isFinite(v)) out[k] = Math.round(v * 100) / 100;
+      else if (typeof v === 'string' && v) out[k] = v.slice(0, QUALITY_MAX_STRING);
+      else continue;
+      n += 1;
+    }
+    return n > 0 ? out : null;
+  }
+
+  // 'good' | 'fair' | 'poor' | null (nothing measured yet) for one reading.
+  function qualityLevel({ rttMs = null, lossPct = null, jitterMs = null } = {}) {
+    const known = [rttMs, lossPct, jitterMs].filter((v) => Number.isFinite(v));
+    if (known.length === 0) return null;
+    if (rttMs > POOR.rttMs || lossPct > POOR.lossPct || jitterMs > POOR.jitterMs) return 'poor';
+    const good =
+      (!Number.isFinite(rttMs) || rttMs < GOOD.rttMs) &&
+      (!Number.isFinite(lossPct) || lossPct < GOOD.lossPct) &&
+      (!Number.isFinite(jitterMs) || jitterMs < GOOD.jitterMs);
+    return good ? 'good' : 'fair';
+  }
+
+  function avg(list) {
+    const v = list.filter((x) => Number.isFinite(x));
+    return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null;
+  }
+
+  // The level over the last few samples (about 10 seconds), so one bad
+  // reading does not flash a warning.
+  function recentLevel(samples, n = 5) {
+    const last = (samples || []).slice(-n);
+    if (last.length === 0) return null;
+    return qualityLevel({
+      rttMs: avg(last.map((s) => s.rttMs)),
+      lossPct: avg(last.map((s) => s.lossPct)),
+      jitterMs: avg(last.map((s) => s.jitterMs))
+    });
+  }
+
+  // One reading from getStats' reports (an array), against the previous
+  // reading's running totals. mids: { audio, camera, screen } the lanes' mids.
+  function sampleFromStats(reports, prev, mids) {
+    const list = Array.isArray(reports) ? reports : [];
+    const byId = new Map(list.map((r) => [r && r.id, r]));
+    const p = prev || {};
+    const out = { totals: { ...(p.totals || {}) } };
+    // The pair in use.
+    const transport = list.find((r) => r && r.type === 'transport' && r.selectedCandidatePairId);
+    const pair =
+      (transport && byId.get(transport.selectedCandidatePairId)) ||
+      list.find((r) => r && r.type === 'candidate-pair' && (r.selected || (r.nominated && r.state === 'succeeded')));
+    if (pair) {
+      if (Number.isFinite(pair.currentRoundTripTime)) out.rttMs = pair.currentRoundTripTime * 1000;
+      if (Number.isFinite(pair.availableOutgoingBitrate)) out.outKbps = pair.availableOutgoingBitrate / 1000;
+      const local = byId.get(pair.localCandidateId);
+      if (local && local.candidateType === 'relay') out.relayProtocol = local.relayProtocol || 'udp';
+    }
+    const codecOf = (r) => {
+      const c = r && byId.get(r.codecId);
+      return c && c.mimeType ? String(c.mimeType).split('/')[1] : null;
+    };
+    const byMid = (type, mid) => list.find((r) => r && r.type === type && mid != null && r.mid === mid);
+    const m = mids || {};
+    // Voice in: loss, jitter, concealment.
+    const ain = byMid('inbound-rtp', m.audio) || list.find((r) => r && r.type === 'inbound-rtp' && r.kind === 'audio');
+    if (ain) {
+      const lost = (ain.packetsLost || 0) - (out.totals.aLost || 0);
+      const got = (ain.packetsReceived || 0) - (out.totals.aGot || 0);
+      if (lost + got > 0) out.lossPct = Math.max(0, (lost / (lost + got)) * 100);
+      out.totals.aLost = ain.packetsLost || 0;
+      out.totals.aGot = ain.packetsReceived || 0;
+      if (Number.isFinite(ain.jitter)) out.jitterMs = ain.jitter * 1000;
+      out.totals.concealed = ain.concealedSamples || 0;
+      out.totals.samples = ain.totalSamplesReceived || 0;
+      out.audioCodec = codecOf(ain);
+    }
+    // Video in: freezes (camera and screen together).
+    let freezes = 0;
+    for (const mid of [m.camera, m.screen]) {
+      const vin = byMid('inbound-rtp', mid);
+      if (vin) freezes += vin.freezeCount || 0;
+    }
+    out.totals.freezes = freezes;
+    const cin = byMid('inbound-rtp', m.camera);
+    const sin = byMid('inbound-rtp', m.screen);
+    if (cin) out.videoCodec = codecOf(cin);
+    if (sin) out.screenCodec = codecOf(sin);
+    // Video out: what is holding my picture back, and the encoder.
+    for (const mid of [m.camera, m.screen]) {
+      const vout = byMid('outbound-rtp', mid);
+      if (!vout) continue;
+      if (vout.qualityLimitationReason && vout.qualityLimitationReason !== 'none') out.limitation = vout.qualityLimitationReason;
+      if (vout.encoderImplementation) out.encoder = vout.encoderImplementation;
+    }
+    if (!out.limitation) out.limitation = 'none';
+    return out;
+  }
+
+  function mostCommon(list) {
+    const counts = new Map();
+    for (const v of list) if (v) counts.set(v, (counts.get(v) || 0) + 1);
+    let best = null;
+    for (const [v, n] of counts) if (!best || n > best[1]) best = [v, n];
+    return best ? best[0] : null;
+  }
+
+  // The summary for the end record (stats.quality).
+  function summariseQuality(samples) {
+    const list = samples || [];
+    if (list.length === 0) return null;
+    const last = list[list.length - 1];
+    const rtts = list.map((s) => s.rttMs).filter(Number.isFinite);
+    const losses = list.map((s) => s.lossPct).filter(Number.isFinite);
+    const t = last.totals || {};
+    const limited = list.map((s) => s.limitation).filter((v) => v && v !== 'none');
+    return cleanQuality({
+      samples: list.length,
+      rttMsAvg: avg(rtts),
+      rttMsMax: rtts.length ? Math.max(...rtts) : null,
+      lossPctAvg: avg(losses),
+      lossPctMax: losses.length ? Math.max(...losses) : null,
+      jitterMsAvg: avg(list.map((s) => s.jitterMs)),
+      concealedPct: t.samples ? (t.concealed / t.samples) * 100 : null,
+      freezes: t.freezes || 0,
+      limitation: mostCommon(limited) || 'none',
+      relayProtocol: mostCommon(list.map((s) => s.relayProtocol)),
+      audioCodec: mostCommon(list.map((s) => s.audioCodec)),
+      videoCodec: mostCommon(list.map((s) => s.videoCodec)),
+      screenCodec: mostCommon(list.map((s) => s.screenCodec)),
+      encoder: mostCommon(list.map((s) => s.encoder))
+    });
+  }
+
+  // Plain words for a weak connection, mine first (it is the one I can do
+  // something about). Empty when both are fine or not known.
+  function weakWords(mine, theirs, otherName) {
+    const weak = (l) => l === 'fair' || l === 'poor';
+    if (weak(mine)) return mine === 'poor' ? 'Your connection is weak' : 'Your connection is a bit weak';
+    if (weak(theirs)) return `${firstName(otherName)}'s connection is ${theirs === 'poor' ? 'weak' : 'a bit weak'}`;
+    return '';
+  }
+
+  // Bars to show (0 = hidden): good 3 but hidden, fair 2, poor 1.
+  function bars(level) {
+    if (level === 'fair') return 2;
+    if (level === 'poor') return 1;
+    return 0;
+  }
+
+  // Pause my camera on a weak uplink, keeping the voice: the encoder held
+  // back by bandwidth with little room to send, or my connection poor, for
+  // several samples running (research 2.7: ~10 s).
+  function shouldPauseCamera(samples, n = 5) {
+    const last = (samples || []).slice(-n);
+    if (last.length < n) return false;
+    const starved = last.every((s) => s.limitation === 'bandwidth' && Number.isFinite(s.outKbps) && s.outKbps < 150);
+    const poor = last.every((s) => qualityLevel(s) === 'poor');
+    return starved || poor;
   }
 
   // ── Devices ──────────────────────────────────────────────────────────────
+
+  // A Bluetooth headset's microphone puts it into the hands-free profile:
+  // mono, phone quality, for listening too.
+  function isHandsFree(label) {
+    return /hands-?free/i.test(String(label || ''));
+  }
+
+  // What "the computer's default" is right now, so a change of default (a
+  // headset plugged in) can be followed: Chromium lists it as deviceId
+  // "default" with the real device's name and group.
+  function defaultKey(devices, kind) {
+    const d = (Array.isArray(devices) ? devices : []).find((x) => x && x.kind === kind && x.deviceId === 'default');
+    return d ? `${d.groupId || ''}|${d.label || ''}` : '';
+  }
 
   // The device to use, from what is plugged in now and what the person chose
   // last time ({ id, label }): the same id, else the same name (ids can change
@@ -343,6 +542,17 @@
     ENDED_SHOW_MS,
     STATES,
     MISSED_OUTCOMES,
+    SAMPLE_MS,
+    cleanQuality,
+    qualityLevel,
+    recentLevel,
+    sampleFromStats,
+    summariseQuality,
+    weakWords,
+    bars,
+    shouldPauseCamera,
+    isHandsFree,
+    defaultKey,
     pollDelayMs,
     localStateFor,
     otherParty,

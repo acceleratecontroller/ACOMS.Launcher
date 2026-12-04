@@ -34,6 +34,11 @@
           <span id="remote-muted-text">Muted</span>
         </span>
         <span id="reconnecting" class="tag tag--warn" hidden>Reconnecting…</span>
+        <!-- Shown only when the connection is fair or poor: whose, in words. -->
+        <span id="net" class="tag net" data-bars="0" hidden>
+          <span class="net__bars" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span id="net-words"></span>
+        </span>
         <span class="topbar__spacer"></span>
         <button id="show-self" class="chip" type="button" hidden>Show my preview</button>
       </div>
