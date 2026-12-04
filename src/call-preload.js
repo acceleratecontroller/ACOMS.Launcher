@@ -34,9 +34,9 @@ contextBridge.exposeInMainWorld('acomsCall', {
 
   // kind: 'mic' | 'speaker' | 'camera'; device: { id, label } or null.
   saveDevice: (kind, device) => ipcRenderer.invoke('call:save-device', kind, device),
-  // [{ id, name, kind: 'screen'|'window', thumb }]
-  // kind: 'screen' | 'window'.
-  sources: (kind) => ipcRenderer.invoke('call:sources', kind),
+  // [{ id, name, kind: 'screen'|'window', thumb }]. kind: 'screen' | 'window';
+  // withThumbs: false for names only (instant), true for small pictures.
+  sources: (kind, withThumbs) => ipcRenderer.invoke('call:sources', kind, withThumbs === true),
   pickSource: (id) => ipcRenderer.invoke('call:pick-source', id),
   // 'granted' | 'denied' | 'restricted' | 'not-determined' (always granted
   // off macOS). kind: 'microphone' | 'camera' | 'screen'.

@@ -46,6 +46,10 @@ let route = null;
 let devices = [];
 let speakerId = '';
 const timers = { connect: null, disconnect: null, recover: null, stats: null, clock: null, ask: null, note: null };
+let selfHidden = false; // the person hid their own preview (they are still seen)
+let deviceTestMode = false;
+// Reconnect bookkeeping, also what the dev autopilot reports.
+const recon = { reconnectingShown: false, recoveries: 0, restartRequestsSent: 0, restartsFromRequest: 0, iceRestartOffers: 0 };
 
 // What the dev autopilot reports (call-autotest.js). Nothing reads it in a
 // packaged build.
@@ -65,8 +69,14 @@ function render() {
   if (!view) return;
   const screen = view.state === 'idle' ? 'ended' : view.state;
   document.body.dataset.screen = screen;
+  if (screen === 'device-test') {
+    enterDeviceTest();
+    return;
+  }
+  if (deviceTestMode) leaveDeviceTest();
   const name = (view.other && view.other.name) || 'Someone';
   document.title = `Call with ${name}`;
+  $('remote-tile-label').textContent = name;
   $('initials').textContent = R.initials(name);
   $('name').textContent = name;
   $('words').textContent = view.words || '';
@@ -109,12 +119,29 @@ function renderStage() {
   const showCam = live && remote.cam;
   $('remote-screen').hidden = !showScreen;
   $('remote-cam').hidden = !(showCam && !showScreen);
-  $('remote-cam-small').hidden = !(showCam && showScreen);
   $('stage').classList.toggle('stage--video', showScreen || showCam);
-  $('local-cam').hidden = !(live && camOn);
+
+  // With their screen on the stage, the camera pictures go in a strip beside
+  // it (below it in a narrow window), so nothing covers what is shared.
+  // Otherwise my picture sits small over their camera.
+  const stripMode = showScreen;
+  const selfShown = live && camOn && !selfHidden;
+  const tile = $('self-tile');
+  const home = stripMode ? $('strip') : $('stage');
+  if (tile.parentNode !== home) {
+    home.append(tile);
+    $('local-cam').play().catch(() => {});
+  }
+  tile.classList.toggle('tile--pip', !stripMode);
+  tile.hidden = !selfShown;
+  $('remote-tile').hidden = !(stripMode && showCam);
+  $('strip').hidden = !(stripMode && (showCam || selfShown));
+  if (!$('remote-tile').hidden) $('remote-cam-small').play().catch(() => {});
+  $('show-self').hidden = !(live && camOn && selfHidden);
   $('remote-muted').hidden = !(live && remote.mute);
   $('route').hidden = !(view && view.state === 'active' && route);
   $('route').textContent = route === 'relay' ? 'Relayed' : 'Direct';
+  if (!$('route').hidden) shownRouteLabel = $('route').textContent;
   $('route').title =
     route === 'relay'
       ? 'This call goes through the relay server because the networks would not let the two computers meet'
@@ -135,6 +162,7 @@ function renderClock() {
 // ── Tones (WebAudio; no sound files) ───────────────────────────────────────
 
 let tone = null;
+let shownRouteLabel = ''; // what the Direct / Relayed tag last said on screen
 
 function startTone(kind) {
   if (tone && tone.kind === kind) return;
@@ -373,20 +401,196 @@ function fillSelect(select, kind, currentId) {
 
 async function fillSettings() {
   await refreshDevices();
-  const micId = micTrack ? micTrack.getSettings().deviceId : '';
+  const micId = micTrack ? micTrack.getSettings().deviceId : R.pickDevice(devices, 'audioinput', saved('mic')).id;
   const camId = camTrack ? camTrack.getSettings().deviceId : R.pickDevice(devices, 'videoinput', saved('camera')).id;
+  const spkId = speakerId || R.pickDevice(devices, 'audiooutput', saved('speaker')).id;
   fillSelect($('pick-mic'), 'audioinput', saved('mic') ? micId : '');
-  fillSelect($('pick-speaker'), 'audiooutput', speakerId);
+  fillSelect($('pick-speaker'), 'audiooutput', saved('speaker') ? spkId : '');
   fillSelect($('pick-camera'), 'videoinput', saved('camera') ? camId : '');
   const note = $('settings-note');
-  note.hidden = !noMic;
-  note.textContent = noMic ? 'No microphone is working. You can still listen.' : '';
+  note.hidden = !noMic || deviceTestMode;
+  note.textContent = noMic ? 'No microphone is working in this call. You can still listen.' : '';
 }
 
 async function openSettings() {
   $('picker').hidden = true;
   $('settings').hidden = false;
   await fillSettings();
+  startChecks();
+}
+
+function closeSettings() {
+  stopChecks();
+  $('settings').hidden = true;
+  if (deviceTestMode) Call.close();
+}
+
+// ── Checking the microphone, speaker and camera ────────────────────────────
+// In Settings during a call, and the whole window for "Check microphone and
+// camera" from chat. A live level bar for the microphone, a test sound for the
+// speaker, a preview for the camera, and plain words when one is missing or
+// blocked. Test streams are stopped as soon as the check closes.
+
+const check = { micStream: null, camStream: null, ctx: null, raf: null, peak: 0, token: 0 };
+
+function setStatus(id, text, bad) {
+  const el = $(id);
+  el.textContent = text || '';
+  el.hidden = !text;
+  el.classList.toggle('field__status--bad', Boolean(bad));
+}
+
+function mediaProblem(err, what) {
+  const name = err && err.name;
+  if (name === 'NotAllowedError' || name === 'SecurityError') {
+    return view && view.platform === 'darwin'
+      ? `The ${what} is switched off for ACOMS Launcher. Switch it on in ${MAC_PRIVACY}, ${what === 'microphone' ? 'Microphone' : 'Camera'}.`
+      : `The ${what} is blocked for ACOMS Launcher.`;
+  }
+  if (name === 'NotFoundError' || name === 'OverconstrainedError') return `No ${what} found. Is it plugged in?`;
+  if (name === 'NotReadableError' || name === 'AbortError') return `The ${what} is in use by another app, or not working.`;
+  return `The ${what} did not start.`;
+}
+
+async function testStream(kind) {
+  const what = kind === 'audio' ? 'microphone' : 'camera';
+  const access = await Call.mediaAccess(what);
+  if (access !== 'granted') throw Object.assign(new Error('blocked'), { name: 'NotAllowedError' });
+  const id = $(kind === 'audio' ? 'pick-mic' : 'pick-camera').value;
+  const base = kind === 'audio' ? { echoCancellation: true } : { width: { ideal: 640 }, height: { ideal: 360 } };
+  return navigator.mediaDevices.getUserMedia({ [kind]: id ? { ...base, deviceId: { exact: id } } : base });
+}
+
+function startMeter(track) {
+  try {
+    check.ctx = new AudioContext();
+    const src = check.ctx.createMediaStreamSource(new MediaStream([track]));
+    const analyser = check.ctx.createAnalyser();
+    analyser.fftSize = 1024;
+    src.connect(analyser);
+    const data = new Float32Array(analyser.fftSize);
+    const bar = $('mic-level');
+    const tick = () => {
+      analyser.getFloatTimeDomainData(data);
+      let sum = 0;
+      for (const v of data) sum += v * v;
+      const level = Math.min(1, Math.sqrt(sum / data.length) * 5);
+      check.peak = Math.max(check.peak, level);
+      bar.style.width = `${Math.round(level * 100)}%`;
+      check.raf = requestAnimationFrame(tick);
+    };
+    tick();
+  } catch {
+    setStatus('mic-status', 'The level bar could not start.', true);
+  }
+}
+
+async function startChecks() {
+  stopChecks();
+  const token = ++check.token;
+  check.peak = 0;
+  const stale = () => token !== check.token || $('settings').hidden;
+
+  // Microphone: the call's own, or a test one.
+  let mic = micTrack && micTrack.readyState === 'live' ? micTrack : null;
+  if (!mic) {
+    try {
+      check.micStream = await testStream('audio');
+      mic = check.micStream.getAudioTracks()[0];
+    } catch (err) {
+      if (stale()) return;
+      setStatus('mic-status', mediaProblem(err, 'microphone'), true);
+    }
+  }
+  if (stale()) return stopChecks();
+  if (mic) {
+    startMeter(mic);
+    setStatus('mic-status', muted ? 'You are muted in the call, but the bar still shows what the microphone hears.' : 'Speak and the bar moves.');
+  }
+
+  // Speaker: there is always the computer's default; say if none is listed.
+  const outs = devices.filter((d) => d.kind === 'audiooutput');
+  setStatus('speaker-status', outs.length === 0 ? 'No speaker or headphones found. The computer’s default is used.' : '', outs.length === 0);
+
+  // Camera: the call's own picture, or a test one.
+  let cam = camTrack && camTrack.readyState === 'live' ? camTrack : null;
+  if (!cam) {
+    try {
+      check.camStream = await testStream('video');
+      cam = check.camStream.getVideoTracks()[0];
+    } catch (err) {
+      if (stale()) return;
+      setStatus('cam-status', mediaProblem(err, 'camera'), true);
+    }
+  }
+  if (stale()) return stopChecks();
+  const preview = $('cam-preview');
+  preview.hidden = !cam;
+  if (cam) {
+    preview.srcObject = new MediaStream([cam]);
+    preview.play().catch(() => {});
+    setStatus('cam-status', '');
+  }
+}
+
+function stopChecks() {
+  check.token += 1;
+  if (check.raf) cancelAnimationFrame(check.raf);
+  check.raf = null;
+  if (check.ctx) check.ctx.close().catch(() => {});
+  check.ctx = null;
+  for (const s of [check.micStream, check.camStream]) if (s) s.getTracks().forEach((t) => t.stop());
+  check.micStream = check.camStream = null;
+  $('mic-level').style.width = '0';
+  $('cam-preview').srcObject = null;
+  $('cam-preview').hidden = true;
+}
+
+// Three short notes on the chosen speaker.
+async function playTestSound() {
+  const id = $('pick-speaker').value || '';
+  let ctx;
+  try {
+    ctx = new AudioContext();
+    if (id && typeof ctx.setSinkId === 'function') await ctx.setSinkId(id);
+  } catch {
+    setStatus('speaker-status', 'Could not play on that speaker. Is it plugged in?', true);
+    if (ctx) ctx.close().catch(() => {});
+    return;
+  }
+  const t0 = ctx.currentTime + 0.05;
+  [523.25, 659.25, 783.99].forEach((f, i) => {
+    const o = ctx.createOscillator();
+    const g = ctx.createGain();
+    o.frequency.value = f;
+    o.connect(g);
+    g.connect(ctx.destination);
+    const at = t0 + i * 0.22;
+    g.gain.setValueAtTime(0, at);
+    g.gain.linearRampToValueAtTime(0.2, at + 0.02);
+    g.gain.linearRampToValueAtTime(0, at + 0.2);
+    o.start(at);
+    o.stop(at + 0.22);
+  });
+  const label = $('pick-speaker').selectedOptions[0];
+  setStatus('speaker-status', `Playing on ${label ? label.textContent : 'the computer’s default'}. Did you hear three notes?`);
+  setTimeout(() => ctx.close().catch(() => {}), 1200);
+}
+
+function enterDeviceTest() {
+  if (deviceTestMode) return;
+  deviceTestMode = true;
+  document.title = 'Check microphone and camera';
+  $('settings-title').textContent = 'Check microphone and camera';
+  $('settings').hidden = false;
+  fillSettings().then(startChecks);
+}
+
+function leaveDeviceTest() {
+  deviceTestMode = false;
+  stopChecks();
+  $('settings').hidden = true;
+  $('settings-title').textContent = 'Settings';
 }
 
 function deviceOf(select) {
@@ -404,6 +608,7 @@ async function saveDevice(kind, select) {
 $('pick-mic').addEventListener('change', async () => {
   await saveDevice('mic', $('pick-mic'));
   if (peerStarted && !torndown) await getMic();
+  startChecks();
 });
 $('pick-speaker').addEventListener('change', async () => {
   await saveDevice('speaker', $('pick-speaker'));
@@ -412,7 +617,9 @@ $('pick-speaker').addEventListener('change', async () => {
 $('pick-camera').addEventListener('change', async () => {
   await saveDevice('camera', $('pick-camera'));
   if (camOn) await setCamera(true);
+  startChecks();
 });
+$('test-sound').addEventListener('click', playTestSound);
 
 // ── Screen share ───────────────────────────────────────────────────────────
 
@@ -421,16 +628,11 @@ function sourceButton(s) {
   btn.type = 'button';
   btn.className = 'source';
   btn.title = `Share ${s.name}`;
-  if (s.thumb) {
-    const img = document.createElement('img');
-    img.alt = '';
-    img.src = s.thumb;
-    btn.append(img);
-  } else {
-    const blank = document.createElement('div');
-    blank.className = 'source__blank';
-    btn.append(blank);
-  }
+  btn.dataset.id = s.id;
+  const blank = document.createElement('div');
+  blank.className = 'source__blank';
+  btn.append(blank);
+  if (s.thumb) setThumb(btn, s.thumb);
   const name = document.createElement('span');
   name.className = 'source__name';
   name.textContent = s.name;
@@ -439,8 +641,18 @@ function sourceButton(s) {
   return btn;
 }
 
+function setThumb(btn, thumb) {
+  const img = document.createElement('img');
+  img.alt = '';
+  img.src = thumb;
+  btn.firstChild.replaceWith(img);
+}
+
 let lastSources = [];
 let sourcesLoading = Promise.resolve([]);
+let pickerToken = 0;
+// How long the picker took to fill, for the developers' smoke test.
+let pickerTimings = null;
 
 function waiting(text) {
   const p = document.createElement('p');
@@ -455,10 +667,35 @@ function fillSources(el, list, empty) {
   for (const s of list) el.append(sourceButton(s));
 }
 
+function fillThumbs(el, list) {
+  for (const s of list) {
+    if (!s.thumb) continue;
+    const btn = el.querySelector(`[data-id="${CSS.escape(s.id)}"]`);
+    if (btn) setThumb(btn, s.thumb);
+  }
+}
+
+// Fetch the screens' pictures in the background once the call is up, so the
+// picker has them when it is opened (a few seconds old is fine for a picker).
+// Not the windows': on this PC they take 7 to 11 seconds, and the system does
+// one fetch at a time, so a picker opened meanwhile would wait behind them.
+function prefetchSources() {
+  Call.sources('screen', true).catch(() => {});
+}
+
+// The picker opens at once: names first (instant), then the pictures, screens
+// before windows (on a busy PC the windows' pictures take several seconds).
 async function openPicker() {
   $('settings').hidden = true;
+  stopChecks();
   const note = $('picker-note');
   note.hidden = true;
+  const token = ++pickerToken;
+  const t0 = performance.now();
+  pickerTimings = {};
+  $('picker-screens').replaceChildren(waiting('Looking for screens…'));
+  $('picker-windows').replaceChildren(waiting('Looking for windows…'));
+  $('picker').hidden = false;
   if (view && view.platform === 'darwin') {
     const st = await Call.mediaAccess('screen');
     if (st !== 'granted') {
@@ -466,20 +703,34 @@ async function openPicker() {
       note.textContent = `Screen sharing needs permission on this Mac: open ${MAC_PRIVACY}, Screen Recording (or Screen & System Audio Recording), switch on ACOMS Launcher, then quit and reopen the Launcher.`;
     }
   }
-  $('picker-screens').replaceChildren(waiting('Looking for screens…'));
-  $('picker-windows').replaceChildren(waiting('Looking for windows…'));
-  $('picker').hidden = false;
+  const live = () => token === pickerToken && !$('picker').hidden;
   lastSources = [];
-  // Screens first: windows can take several seconds to picture.
-  const screens = Call.sources('screen');
-  const windows = Call.sources('window');
-  sourcesLoading = screens;
-  const s = await screens;
-  lastSources = [...s, ...lastSources];
-  if (!$('picker').hidden) fillSources($('picker-screens'), s, 'No screens to share.');
-  const w = await windows;
-  lastSources = [...lastSources, ...w];
-  if (!$('picker').hidden) fillSources($('picker-windows'), w, 'No other windows open.');
+  sourcesLoading = Call.sources('screen', false);
+  const screens = await sourcesLoading;
+  if (!live()) return;
+  lastSources = [...screens];
+  fillSources($('picker-screens'), screens, 'No screens to share.');
+  pickerTimings.screenNamesMs = Math.round(performance.now() - t0);
+  const windows = await Call.sources('window', false);
+  if (!live()) return;
+  lastSources = [...screens, ...windows];
+  fillSources($('picker-windows'), windows, 'No other windows open.');
+  pickerTimings.windowNamesMs = Math.round(performance.now() - t0);
+  // The pictures fill in behind (openPicker returns once the names are up).
+  // Both asked at once; usually already fetched in the background when the
+  // call connected (prefetchSources), so they are there straight away.
+  const screenPics = Call.sources('screen', true);
+  const windowPics = Call.sources('window', true);
+  (async () => {
+    const sp = await screenPics;
+    if (!live()) return;
+    fillThumbs($('picker-screens'), sp);
+    pickerTimings.screenPicturesMs = Math.round(performance.now() - t0);
+    const wp = await windowPics;
+    if (!live()) return;
+    fillThumbs($('picker-windows'), wp);
+    pickerTimings.windowPicturesMs = Math.round(performance.now() - t0);
+  })().catch(() => {});
 }
 
 async function shareSource(id) {
@@ -588,7 +839,13 @@ async function makeOffer(iceRestart) {
 
 function startPeer() {
   peerStarted = true;
-  pc = new RTCPeerConnection({ iceServers: Array.isArray(view.iceServers) ? view.iceServers : [], bundlePolicy: 'max-bundle' });
+  const dev = view.dev || {};
+  pc = new RTCPeerConnection({
+    iceServers: Array.isArray(view.iceServers) ? view.iceServers : [],
+    bundlePolicy: 'max-bundle',
+    // Developers only (the smoke test): every call through the relay.
+    ...(dev.forceRelay ? { iceTransportPolicy: 'relay' } : {})
+  });
   // Negotiated on both sides with the same id, so neither waits for the other
   // to announce it.
   dc = pc.createDataChannel('ctl', { negotiated: true, id: 0 });
@@ -599,7 +856,7 @@ function startPeer() {
   pc.addEventListener('iceconnectionstatechange', onIceState);
   timers.connect = setTimeout(() => {
     if (!connectedOnce && !torndown) Call.failed();
-  }, R.CONNECT_TIMEOUT_MS);
+  }, giveUpMs(R.CONNECT_TIMEOUT_MS));
 
   if (view.video) camWanted = true;
   if (view.role === 'caller') {
@@ -652,6 +909,7 @@ async function handleSignal(s) {
     if (!pc.remoteDescription) pendingCandidates.push(s.payload);
     else await pc.addIceCandidate(s.payload).catch(() => {});
   } else if (s.kind === 'restart' && view.role === 'caller') {
+    recon.restartsFromRequest += 1;
     await restart();
   }
 }
@@ -674,6 +932,20 @@ async function readRoute() {
 
 function showReconnecting(on) {
   $('reconnecting').hidden = !on;
+  if (on) recon.reconnectingShown = true;
+}
+
+// The 30 s give-up, shortened only by the developers' smoke test.
+function giveUpMs(normal) {
+  const dev = (view && view.dev) || {};
+  return dev.giveUpMs || normal;
+}
+
+// The caller restarts on its own when the connection drops — except in the
+// smoke test's variant that proves the callee's "restart" request instead.
+function selfRestart() {
+  const dev = (view && view.dev) || {};
+  return !(view && view.role === 'caller' && dev.noSelfRestart);
 }
 
 // Try a fresh set of network routes: the caller makes a new offer, the
@@ -686,8 +958,10 @@ async function restart() {
   reconnects += 1;
   Call.stats({ reconnects });
   if (view.role === 'caller') {
+    recon.iceRestartOffers += 1;
     await makeOffer(true).catch((err) => console.error('restart offer failed', err));
-  } else {
+  } else if (!(view.dev && view.dev.noRestartRequest)) {
+    recon.restartRequestsSent += 1;
     Call.signal('restart', {});
   }
 }
@@ -697,7 +971,7 @@ function startRecovering() {
   if (!timers.recover) {
     timers.recover = setTimeout(() => {
       if (!torndown) Call.failed();
-    }, R.RECOVER_TIMEOUT_MS);
+    }, giveUpMs(R.RECOVER_TIMEOUT_MS));
   }
   // The callee keeps asking until it is back.
   if (view.role === 'callee' && !timers.ask) {
@@ -719,6 +993,7 @@ async function onIceState() {
   if (!pc || torndown) return;
   const s = pc.iceConnectionState;
   if (s === 'connected' || s === 'completed') {
+    if (connectedOnce && (timers.recover || !$('reconnecting').hidden)) recon.recoveries += 1;
     recovered();
     route = (await readRoute()) || route || 'direct';
     if (!connectedOnce) {
@@ -726,6 +1001,7 @@ async function onIceState() {
       clearTimeout(timers.connect);
       Call.connected({ route });
       sendState();
+      setTimeout(prefetchSources, 1500);
       timers.stats = setInterval(async () => {
         const r = await readRoute();
         if (r && r !== route) {
@@ -742,10 +1018,10 @@ async function onIceState() {
     if (!connectedOnce) return;
     startRecovering();
     clearTimeout(timers.disconnect);
-    timers.disconnect = setTimeout(() => signalChain.then(restart), R.DISCONNECT_GRACE_MS);
+    if (selfRestart()) timers.disconnect = setTimeout(() => signalChain.then(restart), R.DISCONNECT_GRACE_MS);
   } else if (s === 'failed') {
     if (connectedOnce) startRecovering();
-    signalChain = signalChain.then(restart);
+    if (selfRestart()) signalChain = signalChain.then(restart);
   }
 }
 
@@ -759,6 +1035,7 @@ function teardown() {
   }
   showReconnecting(false);
   $('picker').hidden = true;
+  stopChecks();
   $('settings').hidden = true;
   for (const t of [micTrack, camTrack, screenTrack]) if (t) t.stop();
   micTrack = camTrack = screenTrack = null;
@@ -786,18 +1063,27 @@ $('answer-video').addEventListener('click', () => Call.answer(true));
 $('decline').addEventListener('click', () => Call.hangup());
 $('cancel').addEventListener('click', () => Call.hangup());
 $('hangup').addEventListener('click', hangUp);
+$('hide-self').addEventListener('click', () => {
+  selfHidden = true;
+  renderStage();
+});
+$('show-self').addEventListener('click', () => {
+  selfHidden = false;
+  renderStage();
+});
+$('test-done').addEventListener('click', () => Call.close());
 $('close').addEventListener('click', () => Call.close());
 $('open-chat').addEventListener('click', () => Call.openChat());
 $('mute').addEventListener('click', () => setMuted(!muted));
 $('camera').addEventListener('click', () => setCamera(!camOn));
 $('share').addEventListener('click', () => (sharing ? stopShare() : openPicker()));
-$('settings-btn').addEventListener('click', () => ($('settings').hidden ? openSettings() : ($('settings').hidden = true)));
+$('settings-btn').addEventListener('click', () => ($('settings').hidden ? openSettings() : closeSettings()));
 $('picker-close').addEventListener('click', () => ($('picker').hidden = true));
-$('settings-close').addEventListener('click', () => ($('settings').hidden = true));
+$('settings-close').addEventListener('click', closeSettings);
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
     $('picker').hidden = true;
-    $('settings').hidden = true;
+    if (!$('settings').hidden) closeSettings();
   }
 });
 
@@ -852,13 +1138,20 @@ Call.onCommand(async (command) => {
     }
     case 'settings':
       if (command.open) await openSettings();
-      else $('settings').hidden = true;
+      else {
+        stopChecks();
+        $('settings').hidden = true;
+      }
       break;
     case 'hangup':
       hangUp();
       break;
     case 'report':
       Call.autotestReport(await autotestReport());
+      break;
+    case 'hide-self':
+      selfHidden = command.on === true;
+      renderStage();
       break;
     default:
       break;
@@ -886,6 +1179,19 @@ async function autotestReport() {
     local: { muted, camOn, sharing },
     seen: { ...seen },
     remoteState: { ...remote },
+    iceState: pc ? pc.iceConnectionState : null,
+    routeLabel: shownRouteLabel,
+    recon: { ...recon },
+    picker: pickerTimings,
+    selfTile: { shown: !$('self-tile').hidden, inStrip: $('self-tile').parentNode === $('strip') },
+    deviceCheck: {
+      open: !$('settings').hidden,
+      micPeak: Math.round(check.peak * 100) / 100,
+      micStatus: $('mic-status').hidden ? '' : $('mic-status').textContent,
+      camPreviewWidth: $('cam-preview').hidden ? 0 : $('cam-preview').videoWidth,
+      camStatus: $('cam-status').hidden ? '' : $('cam-status').textContent,
+      speakers: devices.filter((d) => d.kind === 'audiooutput').length
+    },
     audio: null,
     camera: null,
     screen: null

@@ -73,6 +73,8 @@ contextBridge.exposeInMainWorld('acomsChat', {
   // call). Resolves to { ok, error? }. focusCall brings the call window forward.
   startCall: (identityId, video) => ipcRenderer.invoke('chat:call-start', identityId, video === true),
   focusCall: () => ipcRenderer.invoke('chat:call-focus'),
+  // Open the microphone, speaker and camera check (no call needed).
+  checkDevices: () => ipcRenderer.invoke('chat:device-test'),
 
   // Open ACOMS.Controller so the person can sign in again.
   signIn: () => ipcRenderer.invoke('chat:sign-in'),

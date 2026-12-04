@@ -58,12 +58,11 @@ test('end words say what happened in plain words, from each side', () => {
   assert.match(R.endDetail(call({ endReason: 'failed' })), /relay/);
 });
 
-test('durations and the clock', () => {
-  assert.strictEqual(R.durationWords(42), '42 sec');
-  assert.strictEqual(R.durationWords(12 * 60 + 10), '12 min');
+test('durations, in the server words, and the clock', () => {
+  assert.strictEqual(R.durationWords(42), 'under a minute');
+  assert.strictEqual(R.durationWords(12 * 60 + 40), '12 min'); // floored
   assert.strictEqual(R.durationWords(2 * 3600 + 5 * 60), '2 h 5 min');
   assert.strictEqual(R.durationWords(2 * 3600), '2 h');
-  assert.strictEqual(R.durationWords(59.9), '59 sec');
   assert.strictEqual(R.clock(7), '0:07');
   assert.strictEqual(R.clock(754), '12:34');
   assert.strictEqual(R.clock(3723), '1:02:03');
@@ -96,13 +95,15 @@ test('a missed call is one from someone else that I did not pick up', () => {
   assert.strictEqual(R.isMissedFor({ kind: 'text', senderId: 'jd' }, 'me'), false);
 });
 
-test('the call line says what happened', () => {
+test('the call line uses the server words; a call I did not pick up is missed to me', () => {
   assert.strictEqual(R.callLineText(line('hangup'), 'me'), 'Voice call, 12 min');
   assert.strictEqual(R.callLineText(line('missed'), 'me'), 'Missed voice call');
-  assert.strictEqual(R.callLineText(line('missed', { senderId: 'me' }), 'me'), 'Voice call, no answer');
-  assert.strictEqual(R.callLineText(line('cancelled', { senderId: 'me' }), 'me'), 'Cancelled voice call');
-  assert.strictEqual(R.callLineText(line('declined'), 'me'), 'You declined a voice call');
-  assert.strictEqual(R.callLineText(line('declined', { senderId: 'me' }), 'me'), 'Voice call declined');
+  assert.strictEqual(R.callLineText(line('missed', { senderId: 'me' }), 'me'), 'Missed voice call');
+  assert.strictEqual(R.callLineText(line('cancelled', { senderId: 'me' }), 'me'), 'Call cancelled');
+  assert.strictEqual(R.callLineText(line('cancelled'), 'me'), 'Missed voice call');
+  assert.strictEqual(R.callLineText(line('declined'), 'me'), 'Call declined');
+  assert.strictEqual(R.callLineText(line('failed'), 'me'), 'Call failed to connect');
+  assert.strictEqual(R.callLineText({ ...line('hangup'), payload: { call: { video: true, outcome: 'hangup', durationS: 30 } } }, 'me'), 'Video call, under a minute');
   assert.strictEqual(
     R.callLineText({ ...line('lost'), payload: { call: { video: true, outcome: 'lost', durationS: 60 } } }, 'me'),
     'Video call, 1 min'

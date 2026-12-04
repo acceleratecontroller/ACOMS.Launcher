@@ -1185,6 +1185,8 @@ ipcMain.handle('chat:call-start', (_event, identityId, video) =>
   calls.start(typeof identityId === 'string' ? identityId : '', video === true)
 );
 ipcMain.handle('chat:call-focus', () => calls.focus());
+// "Check microphone and camera", before any call.
+ipcMain.handle('chat:device-test', () => calls.openDeviceTest());
 ipcMain.handle('chat:sign-in', () => {
   if (chatConfig) openPortal(chatConfig.portal);
 });
@@ -1348,7 +1350,11 @@ if (!gotLock) {
       onSync: (info) => calls.onSync(info),
       onCallMessage: (m) => calls.onCallMessage(m)
     });
-    calls.onChanged(() => chat.emit());
+    calls.onChanged(() => {
+      chat.emit();
+      updater.callStateChanged(); // an update held back by the call can go now
+    });
+    updater.setCallCheck(() => calls.busy());
     if (DEV_AUTOTEST) {
       require('./call-autotest').start({ role: DEV_AUTOTEST, chat, calls, openChat });
     }

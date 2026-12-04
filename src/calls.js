@@ -61,6 +61,28 @@ let lastSources = new Map();
 let pendingSource = null;
 let devHooks = null; // the dev-only autopilot (call-autotest.js)
 let displayRequests = 0; // screen shares served by our own picker (for the autopilot)
+let deviceTest = false; // the window is open as "Check microphone and camera", no call
+// Screens and windows to share, kept a few seconds so reopening the picker is
+// instant: { 'screen:0' | 'screen:1' | 'window:0' | 'window:1' -> { at, list } }
+// (the number says whether it has thumbnails).
+const sourceCache = new Map();
+const SOURCE_CACHE_MS = 5000; // names
+const PICTURE_CACHE_MS = 30000; // pictures, fetched in the background when a call connects
+
+// Developer overrides for the smoke test, honoured only when running from
+// source: force every call through the relay, shorten the 30 s give-up, and
+// stop the caller restarting by itself (so the callee's "restart" request is
+// what brings the call back).
+function devOptions() {
+  if (app.isPackaged) return null;
+  const ms = Number(process.env.ACOMS_CALL_GIVE_UP_MS);
+  return {
+    forceRelay: process.env.ACOMS_CALL_FORCE_RELAY === '1',
+    giveUpMs: Number.isFinite(ms) && ms > 0 ? ms : null,
+    noSelfRestart: process.env.ACOMS_CALL_NO_SELF_RESTART === '1',
+    noRestartRequest: process.env.ACOMS_CALL_NO_RESTART_REQUEST === '1'
+  };
+}
 
 // ── State ──────────────────────────────────────────────────────────────────
 
@@ -111,6 +133,9 @@ function summary() {
 }
 
 function view() {
+  if (!cur && deviceTest) {
+    return { state: 'device-test', other: null, devices: store.getCallDevices(), platform: process.platform, dev: devOptions() };
+  }
   if (!cur) return null;
   return {
     state: cur.state,
@@ -126,7 +151,8 @@ function view() {
     callId: cur.call ? cur.call.id : null,
     devices: store.getCallDevices(),
     platform: process.platform,
-    autotest: devHooks ? devHooks.role : null
+    autotest: devHooks ? devHooks.role : null,
+    dev: devOptions()
   };
 }
 
@@ -222,6 +248,7 @@ function ensureWindow() {
     if (win === me) {
       win = null;
       winReady = false;
+      deviceTest = false;
     }
     if (cur && isOver(cur)) clearCurrent();
   });
@@ -244,6 +271,20 @@ function showWindow({ ringing = false, focus = true } = {}) {
   };
   if (winReady) reveal();
   else w.webContents.once('did-finish-load', reveal);
+}
+
+// "Check microphone and camera", from chat, before any call. During a call
+// it is the call's own Settings.
+function openDeviceTest() {
+  if (cur && !isOver(cur)) {
+    focus();
+    if (winReady) win.webContents.send('call:command', { cmd: 'settings', open: true });
+    return;
+  }
+  if (cur) clearCurrent();
+  deviceTest = true;
+  showWindow({ ringing: false, focus: true });
+  push();
 }
 
 function focus() {
@@ -348,7 +389,7 @@ async function flush(c) {
     for (let i = 0; i < batches.length; i += 1) {
       const res = await request(callPath(c, 'signal'), { method: 'POST', body: { deviceId, signals: batches[i] } });
       if (res.ok) continue;
-      if (res.httpStatus === 403 || res.httpStatus === 409 || res.httpStatus === 400 || res.httpStatus === 413) {
+      if ([400, 403, 404, 409, 413].includes(res.httpStatus)) {
         return; // refused for good: the poll will say why
       }
       // Unreachable for a moment: keep them, in order, and try again.
@@ -440,6 +481,7 @@ async function start(identityId, video) {
   if (!person || !buttons.enabled) return { ok: false, error: buttons.reason || 'They cannot be called' };
 
   if (cur) clearCurrent();
+  deviceTest = false;
   const c = newCall({
     role: 'caller',
     other: person,
@@ -502,6 +544,7 @@ async function start(identityId, video) {
 
 function showRing(call) {
   handledRings.add(call.id);
+  deviceTest = false;
   if (cur) clearCurrent();
   const c = newCall({
     role: 'callee',
@@ -701,25 +744,45 @@ function registerIpc() {
     return store.setCallDevice(String(kind || ''), d);
   });
   // Screens and windows to share, with thumbnails, for the window's own picker.
-  // Screens and windows are asked for separately: windows can take several
-  // seconds on a busy PC, and the screens should not wait for them.
-  ipcMain.handle('call:sources', async (event, kind) => {
+  // Screens and windows to share, for the window's own picker. Asked for in
+  // four steps so the picker is never empty: names (instant), then pictures,
+  // screens before windows — on a busy PC the pictures of 30 windows can take
+  // seven seconds. Kept for a few seconds so reopening the picker is instant.
+  ipcMain.handle('call:sources', async (event, kind, withThumbs) => {
     if (!fromWindow(event)) return [];
-    const own = win.getMediaSourceId();
-    if (kind !== 'window') lastSources = new Map(); // a fresh look at the picker
-    const list = await desktopCapturer.getSources({
-      types: [kind === 'window' ? 'window' : 'screen'],
-      thumbnailSize: { width: 320, height: 180 },
-      fetchWindowIcons: false
-    });
+    const type = kind === 'window' ? 'window' : 'screen';
+    // Names only (a 0x0 picture) is instant, but Electron before 36.7.1
+    // crashes on it on Linux with PipeWire (electron/electron#47591, fixed by
+    // #47641, not backported to 33). Windows was measured safe and fast; the
+    // Mac goes straight to small pictures.
+    const namesOnly = !withThumbs && process.platform === 'win32';
+    const key = `${type}:${namesOnly ? 0 : 1}`;
+    const hit = sourceCache.get(key);
+    // A fetch already under way (the background one when the call connected)
+    // is shared, not started twice.
+    let entry = hit && Date.now() - hit.at < (namesOnly ? SOURCE_CACHE_MS : PICTURE_CACHE_MS) ? hit : null;
+    if (!entry) {
+      entry = {
+        at: Date.now(),
+        promise: desktopCapturer.getSources({
+          types: [type],
+          thumbnailSize: namesOnly ? { width: 0, height: 0 } : { width: 160, height: 90 },
+          fetchWindowIcons: false
+        })
+      };
+      sourceCache.set(key, entry);
+      entry.promise.then(() => (entry.at = Date.now())).catch(() => sourceCache.delete(key));
+    }
+    const list = await entry.promise;
     for (const s of list) lastSources.set(s.id, s);
+    const own = win.getMediaSourceId();
     return list
       .filter((s) => s.id !== own)
       .map((s) => ({
         id: s.id,
         name: s.name,
-        kind: s.id.startsWith('screen:') ? 'screen' : 'window',
-        thumb: s.thumbnail && !s.thumbnail.isEmpty() ? s.thumbnail.toDataURL() : ''
+        kind: type,
+        thumb: !namesOnly && s.thumbnail && !s.thumbnail.isEmpty() ? s.thumbnail.toDataURL() : ''
       }));
   });
   ipcMain.handle('call:pick-source', (event, id) => {
@@ -814,6 +877,7 @@ const dev = {
 module.exports = {
   init,
   start,
+  openDeviceTest,
   focus,
   busy,
   shutdown,

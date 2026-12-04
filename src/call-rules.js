@@ -130,12 +130,12 @@
     return '';
   }
 
-  // The same words Controller writes in the call line's body: "42 sec",
-  // "12 min", "1 h 5 min", "2 h".
+  // The same words Controller writes in the call line's body: "under a
+  // minute", "12 min" (minutes floored), "1 h 5 min", "2 h".
   function durationWords(seconds) {
     const s = Math.max(0, Math.floor(Number(seconds) || 0));
-    if (s < 60) return `${s} sec`;
-    const m = Math.round(s / 60);
+    if (s < 60) return 'under a minute';
+    const m = Math.floor(s / 60);
     if (m < 60) return `${m} min`;
     const h = Math.floor(m / 60);
     const rest = m % 60;
@@ -183,27 +183,29 @@
     return Boolean(meId) && message.senderId !== meId && MISSED_OUTCOMES.includes(info.outcome);
   }
 
-  // What the line says. The server's body is the fallback (older servers,
-  // outcomes this build does not know).
+  // What the line says: the same words Controller writes in the body, except
+  // that a call someone else rang and I did not pick up (missed, cancelled
+  // while ringing, or I was busy) always reads "Missed … call" to me, with
+  // Call back. The server's body is the fallback (outcomes this build does not
+  // know, or no payload).
   function callLineText(message, meId) {
     const info = callInfo(message);
     if (!info) return (message && message.body) || 'Call';
-    const kind = info.video ? 'video call' : 'voice call';
+    const what = info.video ? 'video' : 'voice';
     const Kind = info.video ? 'Video call' : 'Voice call';
-    const mine = Boolean(meId) && message.senderId === meId; // I rang
     switch (info.outcome) {
       case 'hangup':
       case 'lost': // a lost call reads like a hangup (as Controller writes it)
         return `${Kind}, ${durationWords(info.durationS)}`;
       case 'declined':
-        return mine ? `${Kind} declined` : `You declined a ${kind}`;
-      case 'missed':
+        return 'Call declined';
       case 'cancelled':
+        return isMissedFor(message, meId) ? `Missed ${what} call` : 'Call cancelled';
+      case 'missed':
       case 'busy':
-        if (mine) return info.outcome === 'cancelled' ? `Cancelled ${kind}` : `${Kind}, no answer`;
-        return `Missed ${kind}`;
+        return `Missed ${what} call`;
       case 'failed':
-        return `${Kind} could not connect`;
+        return 'Call failed to connect';
       default:
         return (message && message.body) || Kind;
     }

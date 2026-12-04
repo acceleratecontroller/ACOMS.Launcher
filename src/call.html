@@ -14,6 +14,7 @@
     <link rel="stylesheet" href="call.css" />
   </head>
   <body data-screen="loading">
+    <div class="callarea" id="callarea">
     <main class="stage" id="stage">
       <video id="remote-screen" class="stage__video stage__video--screen" autoplay playsinline muted hidden></video>
       <video id="remote-cam" class="stage__video" autoplay playsinline muted hidden></video>
@@ -33,15 +34,30 @@
           <span id="remote-muted-text">Muted</span>
         </span>
         <span id="reconnecting" class="tag tag--warn" hidden>Reconnecting…</span>
+        <span class="topbar__spacer"></span>
+        <button id="show-self" class="chip" type="button" hidden>Show my preview</button>
       </div>
 
-      <!-- The other person's camera, small, while their screen has the stage. -->
-      <video id="remote-cam-small" class="pip pip--remote" autoplay playsinline muted hidden></video>
-      <!-- My own camera, small. -->
-      <video id="local-cam" class="pip pip--self" autoplay playsinline muted hidden></video>
+      <!-- My own camera: a small picture over their camera, or in the strip
+           beside a shared screen. Moved between the two by call-window.js. -->
+      <div id="self-tile" class="tile tile--self tile--pip" hidden>
+        <video id="local-cam" autoplay playsinline muted></video>
+        <span class="tile__label">You</span>
+        <button id="hide-self" class="tile__btn" type="button" title="Hide your own preview (they still see you)">Hide</button>
+      </div>
 
       <div id="note" class="note" hidden></div>
     </main>
+
+    <!-- Beside a shared screen (below it when the window is narrow): the
+         camera pictures, so they never cover what is being shared. -->
+    <aside id="strip" class="strip" hidden>
+      <div id="remote-tile" class="tile" hidden>
+        <video id="remote-cam-small" autoplay playsinline muted></video>
+        <span id="remote-tile-label" class="tile__label"></span>
+      </div>
+    </aside>
+    </div>
 
     <audio id="remote-audio" autoplay></audio>
 
@@ -96,6 +112,14 @@
         </button>
       </div>
 
+      <!-- Checking devices, no call -->
+      <div class="controls__row" data-for="device-test">
+        <button id="test-done" class="ctl" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg>
+          <span>Done</span>
+        </button>
+      </div>
+
       <!-- Ended -->
       <div class="controls__row" data-for="ended">
         <button id="open-chat" class="ctl" type="button">
@@ -125,10 +149,11 @@
       <p class="sheet__hint">Computer sound is not shared.</p>
     </section>
 
-    <!-- Settings: microphone, speaker, camera. -->
+    <!-- Settings: microphone, speaker, camera, each with a check. Also the
+         whole window for "Check microphone and camera" before a call. -->
     <section id="settings" class="sheet sheet--narrow" hidden aria-label="Call settings">
       <header class="sheet__head">
-        <h2>Settings</h2>
+        <h2 id="settings-title">Settings</h2>
         <button id="settings-close" class="sheet__x" type="button" aria-label="Close">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
         </button>
@@ -137,14 +162,23 @@
         <span class="field__label">Microphone</span>
         <select id="pick-mic" class="field__select"></select>
       </label>
+      <div class="meter" aria-label="Microphone level"><div id="mic-level" class="meter__bar"></div></div>
+      <p id="mic-status" class="field__status">Speak and the bar moves.</p>
       <label class="field">
         <span class="field__label">Speaker</span>
         <select id="pick-speaker" class="field__select"></select>
       </label>
+      <button id="test-sound" class="field__btn" type="button">
+        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M11 5L6 9H2v6h4l5 4V5zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></svg>
+        <span>Play test sound</span>
+      </button>
+      <p id="speaker-status" class="field__status" hidden></p>
       <label class="field">
         <span class="field__label">Camera</span>
         <select id="pick-camera" class="field__select"></select>
       </label>
+      <video id="cam-preview" class="preview" autoplay playsinline muted hidden></video>
+      <p id="cam-status" class="field__status" hidden></p>
       <p id="settings-note" class="sheet__note" hidden></p>
       <p class="sheet__hint">Your choice is remembered for next time.</p>
     </section>

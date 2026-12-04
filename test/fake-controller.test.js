@@ -83,7 +83,7 @@ test('first device wins; a second answer is gone', () => {
   const body = throws409(() => book.answer('b', call.id, { deviceId: 'B2' }), 'gone');
   assert.strictEqual(body.call.calleeDevice, 'B1');
   // The device that lost cannot signal.
-  assert.throws(() => book.signal('b', call.id, { deviceId: 'B2', signals: [] }), (e) => e.status === 403);
+  assert.throws(() => book.signal('b', call.id, { deviceId: 'B2', signals: [{ kind: 'candidate', payload: null }] }), (e) => e.status === 403);
 });
 
 test('only the person called may answer; self and unknown people are refused', () => {
@@ -101,6 +101,7 @@ test('ringing ends: decline by the callee, cancel by the caller', () => {
   const two = book.create('a', { toIdentityId: 'b', deviceId: 'A1' }).call;
   assert.strictEqual(book.end('a', two.id, { deviceId: 'A1' }).call.endReason, 'cancelled');
   assert.deepStrictEqual(callLines(book).map((m) => m.payload.call.outcome), ['declined', 'cancelled']);
+  assert.deepStrictEqual(callLines(book).map((m) => m.body), ['Call declined', 'Call cancelled']);
 });
 
 test('active + reason failed ends as failed', () => {
@@ -161,7 +162,8 @@ test('signal limits: only the two devices, 409 once ended, at most 50, 64 KB eac
   const { book } = setup();
   const { call } = book.create('a', { toIdentityId: 'b', deviceId: 'A1' });
   book.answer('b', call.id, { deviceId: 'B1' });
-  assert.throws(() => book.signal('c', call.id, { deviceId: 'C1', signals: [] }), (e) => e.status === 403);
+  assert.throws(() => book.signal('c', call.id, { deviceId: 'C1', signals: [{ kind: 'candidate', payload: null }] }), (e) => e.status === 404);
+  assert.throws(() => book.signal('a', call.id, { deviceId: 'A1', signals: [] }), (e) => e.status === 400 && e.body.error === 'No signals');
   const tooMany = Array.from({ length: 51 }, () => ({ kind: 'candidate', payload: {} }));
   assert.throws(() => book.signal('a', call.id, { deviceId: 'A1', signals: tooMany }), (e) => e.status === 400);
   const big = [{ kind: 'offer', payload: { sdp: 'x'.repeat(65 * 1024) } }];
@@ -170,7 +172,7 @@ test('signal limits: only the two devices, 409 once ended, at most 50, 64 KB eac
   book.signal('a', call.id, { deviceId: 'A1', signals: [{ kind: 'candidate', payload: null }] });
   assert.throws(() => book.signal('a', call.id, { deviceId: 'A1', signals: [{ kind: 'candidate' }] }), (e) => e.status === 400);
   book.end('a', call.id, { deviceId: 'A1' });
-  throws409(() => book.signal('a', call.id, { deviceId: 'A1', signals: [] }), 'ended');
+  throws409(() => book.signal('a', call.id, { deviceId: 'A1', signals: [{ kind: 'candidate', payload: null }] }), 'ended');
 });
 
 test('canCall follows whether the person\'s Launcher sent calls: true in the last 90 s', () => {
@@ -226,7 +228,7 @@ test('a second call between the same two people stands down silently', () => {
 test('signals only once active; the ringing callee can read the call but gets none', () => {
   const { book } = setup();
   const { call } = book.create('a', { toIdentityId: 'b', deviceId: 'A1' });
-  throws409(() => book.signal('a', call.id, { deviceId: 'A1', signals: [] }), 'ringing');
+  throws409(() => book.signal('a', call.id, { deviceId: 'A1', signals: [{ kind: 'candidate', payload: null }] }), 'ringing');
   const p = book.poll('b', call.id, { deviceId: 'B7', after: 0 });
   assert.strictEqual(p.call.status, 'ringing');
   assert.deepStrictEqual(p.signals, []);
@@ -269,9 +271,73 @@ test('the call line: whole seconds, long calls in hours, a lost call reads like 
   const { book, clock } = setup({ activeSilentMs: 1e9 });
   const { call } = book.create('a', { toIdentityId: 'b', deviceId: 'A1' });
   book.answer('b', call.id, { deviceId: 'B1' });
-  clock.tick(65 * 60 * 1000 + 900);
+  clock.tick(65 * 60 * 1000 + 400);
   book.end('a', call.id, { deviceId: 'A1' });
   const line = callLines(book)[0];
   assert.strictEqual(line.payload.call.durationS, 3900);
   assert.strictEqual(line.body, 'Voice call, 1 h 5 min');
+});
+
+test('relay is true only when the ICE list holds a turn: or turns: address', () => {
+  const plain = new CallBook({ people: [{ identityId: 'a', name: 'A' }, { identityId: 'b', name: 'B' }], iceServers: [{ urls: 'stun:stun.example:3478' }] });
+  plain.sync('a', { calls: true });
+  plain.sync('b', { calls: true });
+  assert.strictEqual(plain.create('a', { toIdentityId: 'b', deviceId: 'A1' }).relay, false);
+  const turn = new CallBook({
+    people: [{ identityId: 'a', name: 'A' }, { identityId: 'b', name: 'B' }],
+    iceServers: [{ urls: ['stun:x:3478', 'turns:x:443?transport=tcp'], username: 'u', credential: 'p' }]
+  });
+  turn.sync('a', { calls: true });
+  turn.sync('b', { calls: true });
+  const res = turn.create('a', { toIdentityId: 'b', deviceId: 'A1' });
+  assert.strictEqual(res.relay, true);
+  assert.strictEqual(res.iceServers[0].username, 'u');
+});
+
+test('matches the real routes: 404 for someone not on the call, words, time-out moments, stats', () => {
+  const { book, clock } = setup({ activeSilentMs: 40000 });
+  const { call } = book.create('a', { toIdentityId: 'b', deviceId: 'A1' });
+  for (const fn of ['answer', 'end', 'poll']) {
+    assert.throws(() => book[fn]('c', call.id, { deviceId: 'C1' }), (e) => e.status === 404);
+  }
+  // A decline from any of the callee's PCs keeps its stats; extra keys dropped.
+  book.end('b', call.id, { deviceId: 'B9', stats: { connected: false, route: null, junk: 1, quality: { rttMsAvg: 40, bad: { x: 1 } } } });
+  assert.deepStrictEqual(book.calls.get(call.id).stats.B9, { connected: false, route: null, quality: { rttMsAvg: 40 } });
+
+  // Missed: ends at ring start + ring time, not when it was noticed.
+  const two = book.create('a', { toIdentityId: 'b', deviceId: 'A1' }).call;
+  const start = Date.parse(two.createdAt);
+  for (let i = 0; i < 9; i += 1) {
+    clock.tick(5000);
+    book.poll('a', two.id, { deviceId: 'A1' });
+  }
+  clock.tick(30000);
+  const missed = book.poll('a', two.id, { deviceId: 'A1' }).call;
+  assert.strictEqual(missed.endReason, 'missed');
+  assert.strictEqual(Date.parse(missed.endedAt), start + 45000);
+
+  // Lost: ends when both were last heard, and the line reads like a hangup.
+  const three = book.create('a', { toIdentityId: 'b', deviceId: 'A1' }).call;
+  book.answer('b', three.id, { deviceId: 'B1' });
+  clock.tick(30000);
+  book.poll('a', three.id, { deviceId: 'A1' });
+  book.poll('b', three.id, { deviceId: 'B1' });
+  const heardAt = Date.parse(book.iso());
+  clock.tick(60000);
+  const lost = book.poll('a', three.id, { deviceId: 'A1' }).call;
+  assert.strictEqual(lost.endReason, 'lost');
+  assert.strictEqual(Date.parse(lost.endedAt), heardAt);
+  assert.strictEqual(callLines(book).pop().body, 'Voice call, under a minute');
+});
+
+test('an exact tie between the ring running out and the caller going quiet is missed', () => {
+  const { book, clock } = setup({ ringMs: 20000, callerSilentMs: 20000 });
+  const { call } = book.create('a', { toIdentityId: 'b', deviceId: 'A1' });
+  clock.tick(20000);
+  assert.strictEqual(book.poll('b', call.id, { deviceId: 'B1' }).call.endReason, 'missed');
+});
+
+test('sync lists only people who have opened chat', () => {
+  const book = new CallBook({ people: [{ identityId: 'a', name: 'A' }, { identityId: 'b', name: 'B' }] });
+  assert.deepStrictEqual(book.sync('a', { calls: true }).people, []);
 });

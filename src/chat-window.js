@@ -2129,6 +2129,7 @@ async function manageRoom(roomId) {
 }
 
 async function init() {
+  document.getElementById('check-devices').addEventListener('click', () => window.acomsChat.checkDevices());
   state = await window.acomsChat.getState();
   render();
   window.acomsChat.onState((next) => {

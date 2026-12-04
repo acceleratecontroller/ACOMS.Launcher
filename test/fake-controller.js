@@ -24,7 +24,7 @@ const http = require('http');
 const crypto = require('crypto');
 
 const DEFAULT_TIMEOUTS = { ringMs: 45 * 1000, callerSilentMs: 20 * 1000, activeSilentMs: 40 * 1000 };
-const ONLINE_MS = 30 * 1000;
+const ONLINE_MS = 90 * 1000;
 const CAN_CALL_MS = 90 * 1000;
 const POLL_MAX = 200;
 const DEVICE_RE = /^[A-Za-z0-9_-]{1,100}$/;
@@ -33,16 +33,44 @@ function bad(error, path) {
   throw new HttpError(400, { error, issues: [{ path, message: error }] });
 }
 
+// End stats: only the documented keys, each of its documented type, plus
+// `quality` (at most 20 entries, plain keys, a finite number or a string of
+// at most 40 characters); anything else dropped silently. Null if nothing.
+function cleanStats(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const out = {};
+  if (typeof raw.connected === 'boolean') out.connected = raw.connected;
+  if (raw.route === 'direct' || raw.route === 'relay' || raw.route === null) out.route = raw.route;
+  for (const k of ['setupMs', 'durationS', 'reconnects']) {
+    const v = raw[k];
+    if (typeof v === 'number' && Number.isFinite(v) && v >= 0) out[k] = Math.min(Math.round(v), 1e9);
+  }
+  if (raw.quality && typeof raw.quality === 'object' && !Array.isArray(raw.quality)) {
+    const q = {};
+    let n = 0;
+    for (const [k, v] of Object.entries(raw.quality)) {
+      if (n >= 20) break;
+      if (!/^[A-Za-z0-9_]{1,40}$/.test(k)) continue;
+      if ((typeof v === 'number' && Number.isFinite(v)) || (typeof v === 'string' && v.length <= 40)) {
+        q[k] = v;
+        n += 1;
+      }
+    }
+    if (n > 0) out.quality = q;
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
 function checkDevice(deviceId) {
   if (typeof deviceId !== 'string' || !DEVICE_RE.test(deviceId)) bad('deviceId must be 1-100 letters, digits, _ or -', 'deviceId');
 }
 
-// The call line's words, as the server writes them: "42 sec", "12 min",
-// "1 h 5 min", "2 h".
+// The call line's words, as Controller writes them: "under a minute",
+// "12 min" (floored), "1 h 5 min", "2 h".
 function durationWords(seconds) {
   const s = Math.max(0, Math.floor(Number(seconds) || 0));
-  if (s < 60) return `${s} sec`;
-  const m = Math.round(s / 60);
+  if (s < 60) return 'under a minute';
+  const m = Math.floor(s / 60);
   if (m < 60) return `${m} min`;
   const h = Math.floor(m / 60);
   return m % 60 ? `${h} h ${m % 60} min` : `${h} h`;
@@ -61,8 +89,11 @@ function id(prefix) {
 }
 
 class CallBook {
-  constructor({ people, timeouts = {}, now = () => Date.now() } = {}) {
+  constructor({ people, timeouts = {}, iceServers = [], now = () => Date.now() } = {}) {
     this.now = now;
+    // What create / answer hand out: empty by default (one PC needs none); the
+    // smoke test's relay scenarios put a local TURN server here.
+    this.iceServers = iceServers;
     this.timeouts = { ...DEFAULT_TIMEOUTS, ...timeouts };
     this.people = (people || []).map((p) => ({ ...p, lastSyncAt: 0, lastCallsAt: 0, appVersion: null }));
     this.conversations = [];
@@ -161,8 +192,9 @@ class CallBook {
     this.sweep();
     const out = {
       me: { identityId: me.identityId, name: me.name, canManageRooms: false },
+      // Only people who have opened chat.
       people: this.people
-        .filter((p) => p.identityId !== meId)
+        .filter((p) => p.identityId !== meId && p.lastSyncAt)
         .map((p) => ({
           identityId: p.identityId,
           name: p.name,
@@ -210,7 +242,7 @@ class CallBook {
     // No TURN key on the fake, and a test on one PC needs no lookup server:
     // the list is empty, so relay is false (true only with a turn:/turns:
     // address in the list).
-    const iceServers = [];
+    const iceServers = this.iceServers;
     const relay = iceServers.some((s) => [].concat(s.urls || []).some((u) => /^turns?:/.test(u)));
     return { call: this.publicCall(c), iceServers, relay };
   }
@@ -225,11 +257,18 @@ class CallBook {
         const callerHeard = c.heard[c.callerDevice] || c.createdMs;
         const cancelAt = callerHeard + this.timeouts.callerSilentMs;
         const missAt = c.createdMs + this.timeouts.ringMs;
-        if (now >= Math.min(cancelAt, missAt)) this.finish(c, cancelAt <= missAt ? 'cancelled' : 'missed');
+        // An exact tie is missed. The end is the moment it ran out: the ring's
+        // end for missed, the caller's last word for cancelled.
+        if (now >= Math.min(cancelAt, missAt)) {
+          if (cancelAt < missAt) this.finish(c, 'cancelled', callerHeard);
+          else this.finish(c, 'missed', missAt);
+        }
       } else if (c.status === 'active') {
         const a = c.heard[c.callerDevice] || c.answeredMs;
         const b = c.heard[c.calleeDevice] || c.answeredMs;
-        if (now - Math.min(a, b) >= this.timeouts.activeSilentMs) this.finish(c, 'lost');
+        const lastBoth = Math.min(a, b);
+        // Lost at the last moment both were heard from.
+        if (now - lastBoth >= this.timeouts.activeSilentMs) this.finish(c, 'lost', Math.max(lastBoth, c.answeredMs));
       }
     }
   }
@@ -249,22 +288,26 @@ class CallBook {
       case 'lost': // a lost call reads like a hangup
         return `${Kind}, ${durationWords(c.durationS)}`;
       case 'declined':
-        return `${Kind} declined`;
+        return 'Call declined';
+      case 'cancelled':
+        return 'Call cancelled';
       case 'failed':
-        return `${Kind} could not connect`;
-      default:
+        return 'Call failed to connect';
+      default: // missed, busy
         return `Missed ${c.video ? 'video' : 'voice'} call`;
     }
   }
 
-  finish(c, reason) {
+  // at: when it ended (a time-out ends at the moment it ran out, not when it
+  // was noticed).
+  finish(c, reason, at = this.now()) {
     if (c.status === 'ended') return;
-    const now = this.now();
+    const now = at;
     c.status = 'ended';
     c.endReason = reason;
     c.endedAt = this.iso(now);
     // Whole seconds from answer to end; 0 if never answered.
-    c.durationS = c.answeredMs ? Math.max(0, Math.floor((now - c.answeredMs) / 1000)) : 0;
+    c.durationS = c.answeredMs ? Math.max(0, Math.round((now - c.answeredMs) / 1000)) : 0;
     const m = this.addMessage({
       conversationId: c.conversationId,
       senderId: c.from.identityId,
@@ -361,7 +404,9 @@ class CallBook {
   answer(meId, callId, body = {}) {
     checkDevice(body.deviceId);
     const c = this.getCall(callId);
-    if (this.partyOf(c, meId) !== 'callee') throw new HttpError(403, { error: 'Only the person called can answer' });
+    const party = this.partyOf(c, meId);
+    if (!party) throw new HttpError(404, { error: 'No such call' });
+    if (party !== 'callee') throw new HttpError(403, { error: 'Only the person called can answer' });
     if (c.status !== 'ringing') throw new HttpError(409, { code: 'gone', call: this.publicCall(c) });
     const now = this.now();
     c.status = 'active';
@@ -375,16 +420,20 @@ class CallBook {
   end(meId, callId, body = {}) {
     const deviceId = body.deviceId;
     checkDevice(deviceId);
-    if (body.reason !== undefined && body.reason !== 'failed') bad('reason may only be "failed"', 'reason');
+    // Any word up to 40 characters; anything but "failed" is a hangup.
+    if (body.reason !== undefined && body.reason !== null && (typeof body.reason !== 'string' || body.reason.length > 40)) {
+      bad('reason must be up to 40 characters', 'reason');
+    }
     const c = this.getCall(callId);
     const party = this.partyOf(c, meId);
-    if (!party) throw new HttpError(403, { error: 'Not your call' });
+    if (!party) throw new HttpError(404, { error: 'No such call' });
     const recorded = this.recordedDevice(c, party);
-    const stats = body.stats && typeof body.stats === 'object' ? body.stats : null;
+    const stats = cleanStats(body.stats);
     if (c.status === 'ringing') {
-      // Any of the callee's devices may decline; the caller must use its own.
+      // Any of the callee's devices may decline (its stats are kept); the
+      // caller must use its own.
       if (party === 'caller' && deviceId !== recorded) throw new HttpError(403, { error: 'Not the device that placed the call' });
-      if (stats && deviceId === recorded) c.stats[deviceId] = stats;
+      if (stats && (party === 'callee' || deviceId === recorded)) c.stats[deviceId] = stats;
       this.finish(c, party === 'callee' ? 'declined' : 'cancelled');
     } else if (c.status === 'active') {
       if (deviceId !== recorded) throw new HttpError(403, { error: 'This device is not on the call' });
@@ -402,6 +451,7 @@ class CallBook {
     checkDevice(deviceId);
     if (!Array.isArray(body.signals)) bad('signals must be a list', 'signals');
     const list = body.signals;
+    if (list.length === 0) bad('No signals', 'signals');
     if (list.length > 50) bad('At most 50 signals', 'signals');
     for (const s of list) {
       if (!s || !['offer', 'answer', 'candidate', 'restart'].includes(s.kind)) bad('Bad signal kind', 'signals.kind');
@@ -410,7 +460,7 @@ class CallBook {
     }
     const c = this.getCall(callId);
     const party = this.partyOf(c, meId);
-    if (!party) throw new HttpError(403, { error: 'Not your call' });
+    if (!party) throw new HttpError(404, { error: 'No such call' });
     if (c.status === 'ended') throw new HttpError(409, { code: 'ended', call: this.publicCall(c) });
     if (c.status === 'ringing') throw new HttpError(409, { code: 'ringing', call: this.publicCall(c) });
     if (deviceId !== this.recordedDevice(c, party)) throw new HttpError(403, { error: 'This device is not on the call' });
@@ -426,15 +476,12 @@ class CallBook {
     checkDevice(deviceId);
     const after = body.after === undefined ? 0 : body.after;
     if (!Number.isInteger(after) || after < 0) bad('after must be a whole number, 0 or more', 'after');
-    const pre = this.calls.get(callId);
-    const party = pre ? this.partyOf(pre, meId) : null;
-    // A heartbeat only from the device recorded for that side, and before the
-    // timeouts are checked.
-    if (pre && pre.status !== 'ended' && party && deviceId === this.recordedDevice(pre, party)) {
-      pre.heard[deviceId] = this.now();
-    }
+    // The time-outs are checked first, then the heartbeat is recorded (only
+    // from the device recorded for that side).
     const c = this.getCall(callId);
-    if (!party) throw new HttpError(403, { error: 'Not your call' });
+    const party = this.partyOf(c, meId);
+    if (!party) throw new HttpError(404, { error: 'No such call' });
+    if (c.status !== 'ended' && deviceId === this.recordedDevice(c, party)) c.heard[deviceId] = this.now();
     // Signals only to the recorded device, and only while the call is active.
     const mineToRead = c.status === 'active' && deviceId === this.recordedDevice(c, party);
     const signals = mineToRead
@@ -522,7 +569,7 @@ function route(book, meId, method, pathname, body, query) {
     let conv = body.conversationId ? book.conversations.find((x) => x.id === body.conversationId) : null;
     if (!conv && body.toIdentityId) conv = book.dmBetween(meId, body.toIdentityId);
     if (!conv) throw new HttpError(404, { error: 'No such conversation' });
-    return [200, book.publicMessage(book.addMessage({ conversationId: conv.id, senderId: meId, body: body.body }))];
+    return [201, book.publicMessage(book.addMessage({ conversationId: conv.id, senderId: meId, body: body.body }))];
   }
   if (method === 'GET' && pathname === '/api/chat/search') return [200, { results: [] }];
   if (method === 'GET' && pathname === '/api/chat/jobs') return [200, { jobs: [] }];
@@ -537,13 +584,13 @@ function route(book, meId, method, pathname, body, query) {
 }
 
 // people: [{ identityId, name, port }]. Resolves to { book, ports, close() }.
-async function startFake({ people, timeouts, host = '127.0.0.1', log = null } = {}) {
+async function startFake({ people, timeouts, iceServers, host = '127.0.0.1', log = null } = {}) {
   const list = people || [
     { identityId: 'p-dion', name: 'Dion Test', port: 47801 },
     { identityId: 'p-jd', name: 'JD Test', port: 47802 },
     { identityId: 'p-third', name: 'Third Person', port: null }
   ];
-  const book = new CallBook({ people: list, timeouts });
+  const book = new CallBook({ people: list, timeouts, iceServers });
   const servers = [];
   const ports = {};
   for (const p of list) {
