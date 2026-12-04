@@ -1,6 +1,6 @@
 {
   "name": "acoms-launcher",
-  "version": "1.0.56",
+  "version": "1.0.57",
   "description": "Desktop launcher for the ACOMS web portals — one Dock icon, a picker window, and a dedicated window per portal.",
   "main": "src/main.js",
   "author": "Accelerate Controller",
@@ -37,6 +37,10 @@
       "category": "public.app-category.productivity",
       "icon": "build/icon.png",
       "identity": null,
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "ACOMS Launcher uses the microphone for voice and video calls in chat.",
+        "NSCameraUsageDescription": "ACOMS Launcher uses the camera for video calls in chat."
+      },
       "target": [
         {
           "target": "dmg",
