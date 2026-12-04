@@ -189,6 +189,54 @@ Links in a message are clickable, and a link to an ACOMS portal opens in that
 portal's window like any other cross-portal link — paste a job's address to
 point someone at it.
 
+## Calls
+
+In a one-to-one conversation the two buttons at the top right ring the other
+person: the phone is a voice call, the camera a video call. Their Launcher
+rings with Answer, Answer with video and Decline, in front of everything, even
+when chat is closed. If you have two computers, both ring and you talk on the
+one you answer.
+
+In a call: **Mute**, **Camera on / off**, **Share screen** (pick a whole screen
+or one window from the pictures; **Stop sharing** is always there while you
+share), **Settings** (which microphone, speaker and camera; remembered for next
+time) and **Hang up**. A voice call can turn the camera on part way through and
+a video call can turn it off. Their shared screen takes the big picture, with
+their camera small in the corner. Computer sound is not shared.
+
+Every call leaves a line in the conversation: "Voice call, 12 min", "Missed
+video call". A call you missed also pops up, with **Call back** on the line.
+Someone offline can still be rung: it rings for 45 seconds and leaves them a
+missed call.
+
+**The other person needs Launcher 1.0.57 or later.** Until they update, the
+buttons are greyed out and say so when you point at them.
+
+**First call on a Mac:** macOS asks once whether ACOMS Launcher may use the
+microphone, and once for the camera. Screen sharing can only be allowed in
+System Settings, Privacy & Security, Screen Recording: switch ACOMS Launcher
+on there, then quit and reopen the Launcher. The call window says this when it
+is needed. If the microphone is refused or there isn't one, you can still
+listen.
+
+**"Could not connect"** means the two computers could not reach each other on
+the networks they are on (some work, hotel and phone networks block it). The
+voice and video go straight between the two Launchers, and ACOMS.Controller only
+carries the ringing; the cure for those networks is a relay server (Cloudflare's)
+that is not switched on yet. Please report it when you see it, with where you
+both were. A small **Direct** or **Relayed** label in the call says which way
+the call went.
+
+The screen stays awake during a call. Closing the call window hangs up, and
+quitting the Launcher mid-call ends the call properly first.
+
+For developers: `node scripts/call-smoke.js` runs two Launchers from source on
+one PC against a fake Controller (`test/fake-controller.js`) with Chromium's fake
+camera and microphone, and proves a full call (ring, answer, camera, screen
+share, mute, hang up) plus decline, cancel, missed and busy. It does not prove
+two computers on different networks, the relay, macOS permissions or real
+headsets and cameras.
+
 ## Tasks
 
 ACOMS.Controller's Task Manager as a window of the launcher's own, so it opens
