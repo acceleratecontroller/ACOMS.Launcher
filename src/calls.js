@@ -498,6 +498,7 @@ async function start(identityId, video) {
   }
   const snap = chatSnapshot() || {};
   if (!snap.me) return { ok: false, error: 'Sign in to ACOMS.Controller to make calls' };
+  if (!R.callsOn(snap.me)) return { ok: false, error: 'Calls are not switched on for you yet' };
   const person = (snap.people || []).find((p) => p.identityId === identityId);
   const buttons = R.callButtons(person, summary());
   if (!person || !buttons.enabled) return { ok: false, error: buttons.reason || 'They cannot be called' };

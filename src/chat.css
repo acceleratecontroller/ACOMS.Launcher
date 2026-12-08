@@ -1754,3 +1754,8 @@ a.job:hover {
   color: var(--text);
   background: var(--card);
 }
+
+/* Calls not switched on for this person: no device check. */
+.side__check[hidden] {
+  display: none;
+}

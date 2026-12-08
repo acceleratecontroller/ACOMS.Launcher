@@ -220,7 +220,9 @@ function renderHeader() {
         typing ? 'typing…' : Presence.presenceOf(person).label
       );
   headerEl.append(presenceDot(person), el('h2', 'thread__name', person.name), status, el('span', 'thread__spacer'));
-  headerEl.append(callButton('voice', person, buttons), callButton('video', person, buttons));
+  if (CallRules.callsOn(state.me)) {
+    headerEl.append(callButton('voice', person, buttons), callButton('video', person, buttons));
+  }
 }
 
 // ── Calls (1.0.57) ─────────────────────────────────────────────────────────
@@ -284,7 +286,7 @@ function renderCallLine(m) {
   line.append(callIcon(missed ? 'missed' : info.video ? 'video' : 'voice', 15));
   line.append(el('span', 'call-line__text', CallRules.callLineText(m, meId)));
   line.append(el('span', 'call-line__time', timeOf(m.createdAt)));
-  if (missed) {
+  if (missed && CallRules.callsOn(state.me)) {
     const person = activePerson();
     const buttons = CallRules.callButtons(person, state.call);
     const back = el('button', 'call-line__back', 'Call back');
@@ -1062,6 +1064,7 @@ function render() {
   pinnedBottom = false;
   jumpedToTarget = false;
   meEl.textContent = state.me ? `Signed in as ${state.me.name}` : '';
+  document.getElementById('check-devices').hidden = !CallRules.callsOn(state.me);
   renderNotice();
   renderPeople();
   renderRooms();

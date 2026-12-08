@@ -113,6 +113,16 @@ test('the call line uses the server words; a call I did not pick up is missed to
   assert.strictEqual(R.callLineText({ kind: 'call', body: 'Missed call' }, 'me'), 'Missed call');
 });
 
+test('calls are on only when the server says so for me', () => {
+  assert.strictEqual(R.callsOn({ identityId: 'me', callsEnabled: true }), true);
+  assert.strictEqual(R.callsOn({ identityId: 'me', callsEnabled: false }), false);
+  assert.strictEqual(R.callsOn({ identityId: 'me' }), false);
+  assert.strictEqual(R.callsOn(null), false);
+  const off = R.callButtons({ identityId: 'sh', name: 'Shane Smith', canCall: false, online: true, callsOff: true }, { state: 'idle' });
+  assert.strictEqual(off.enabled, false);
+  assert.match(off.reason, /not switched on for Shane/);
+});
+
 test('call buttons: enabled, disabled with a reason, or bring the call forward', () => {
   const jd = { identityId: 'jd', name: 'James Denison', canCall: true };
   assert.deepStrictEqual(R.callButtons(jd, { state: 'idle' }), { enabled: true, inCallWithThem: false, reason: '' });

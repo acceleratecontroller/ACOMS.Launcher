@@ -241,6 +241,10 @@
     }
     if (inCall) return { enabled: false, inCallWithThem: false, reason: 'You are already in a call' };
     if (!person) return { enabled: false, inCallWithThem: false, reason: 'Pick someone to call' };
+    // Calls are switched on per person on the server (callsOn below).
+    if (person.callsOff === true) {
+      return { enabled: false, inCallWithThem: false, reason: `Calls are not switched on for ${name} yet.` };
+    }
     const old = {
       enabled: false,
       inCallWithThem: false,
@@ -250,6 +254,13 @@
     if (person.appVersion && olderThan(person.appVersion, CALLS_FROM)) return old;
     if (person.online) return old;
     return { enabled: true, inCallWithThem: false, reason: '' };
+  }
+
+  // Calls are switched on per person by the server: sync's me.callsEnabled.
+  // Anything but true (an older Controller, or someone not on the list) and
+  // the Launcher shows no call buttons and no device check.
+  function callsOn(me) {
+    return Boolean(me && me.callsEnabled === true);
   }
 
   // ── Signals ──────────────────────────────────────────────────────────────
@@ -567,6 +578,7 @@
     isMissedFor,
     callLineText,
     callButtons,
+    callsOn,
     batchSignals,
     routeFromStats,
     endStats,
