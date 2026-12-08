@@ -362,6 +362,9 @@ function start({ role, chat, calls, openChat }) {
       40000,
       'voice, camera (and screen) through the relay'
     );
+    // Media can flow inside a second, before the first quality reading; the
+    // end record is checked for quality, so wait for one.
+    await until((x) => x.quality && x.quality.samples >= 1, 20000, 'a quality reading');
     await shot('in-call');
     await mark(`${role}-relay-done`);
     await marked(`${callerSide ? 'callee' : 'caller'}-relay-done`, 40000);

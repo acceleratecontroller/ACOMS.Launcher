@@ -1363,6 +1363,13 @@ if (!gotLock) {
     if (DEV_AUTOTEST) {
       require('./call-autotest').start({ role: DEV_AUTOTEST, chat, calls, openChat });
     }
+    // Developers only: open every kind of window and screenshot it
+    // (scripts/startup-check.js), to prove an Electron upgrade broke nothing.
+    if (DEV && process.env.ACOMS_LAUNCHER_STARTUP_CHECK) {
+      setTimeout(() => {
+        require('./dev-startup-check').run({ showPicker, openChat, openTasks, openCalendar, openImageViewer, popup, calls });
+      }, 1500);
+    }
 
     // Tasks: same session, same cookie. Its state goes to the Tasks window in
     // full; the tray icon and menu follow its overdue count.

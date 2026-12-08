@@ -670,3 +670,9 @@ body[data-screen='device-test'] .controls {
 .net[data-bars='1'] .net__bars i:nth-child(1) {
   background: var(--stop);
 }
+
+/* Slim dark scrollbars, as chat has. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}

@@ -19,6 +19,7 @@
 
 const { app, net, protocol, shell, dialog, clipboard } = require('electron');
 const path = require('path');
+const url = require('url');
 const fs = require('fs');
 const { safeDiskName } = require('./chat-files-rules');
 
@@ -152,6 +153,49 @@ async function save({ id, name }, parentWindow) {
   return { saved: true };
 }
 
+// The paths of files copied in Explorer. Electron 44 rebuilt the clipboard:
+// readBuffer(format) is gone and reads are promises. A copied file then shows
+// as "text/uri-list" (file:// addresses), which is read first; the raw
+// Windows formats (wide, then plain) are the fallback. (Tried 2026-12-04 on
+// Electron 45 with a file copied by Windows: text/uri-list and FileName were
+// present, FileNameW was not.) An older Electron still has readBuffer.
+async function clipboardPaths() {
+  if (typeof clipboard.readBuffer === 'function') {
+    return clipboard.readBuffer('FileNameW').toString('utf16le').split('\0').filter(Boolean);
+  }
+  const items = await clipboard.read();
+  const has = (item, type) => item.types.includes(type);
+  for (const item of items) {
+    if (has(item, 'text/uri-list')) {
+      const text = await (await item.getType('text/uri-list')).text();
+      const paths = text
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter((l) => l && !l.startsWith('#') && /^file:/i.test(l))
+        .map((l) => {
+          try {
+            return url.fileURLToPath(l);
+          } catch {
+            return null;
+          }
+        })
+        .filter(Boolean);
+      if (paths.length > 0) return paths;
+    }
+    for (const [format, encoding] of [
+      ['FileNameW', 'utf16le'],
+      ['FileName', 'latin1']
+    ]) {
+      const type = `electron application/osclipboard;format="${format}"`;
+      if (!has(item, type)) continue;
+      const bytes = Buffer.from(await (await item.getType(type)).arrayBuffer());
+      const paths = bytes.toString(encoding).split('\0').filter(Boolean);
+      if (paths.length > 0) return paths;
+    }
+  }
+  return [];
+}
+
 // Files copied in Explorer (Ctrl+C on a file, then Ctrl+V in chat). Chromium's
 // paste event doesn't always carry those, so the clipboard's file list is read
 // here. Windows only; elsewhere, and when nothing is there, an empty list.
@@ -159,8 +203,7 @@ async function clipboardFiles() {
   if (process.platform !== 'win32') return [];
   let paths = [];
   try {
-    const raw = clipboard.readBuffer('FileNameW');
-    paths = raw.toString('utf16le').split('\0').filter(Boolean);
+    paths = await clipboardPaths();
   } catch {
     return [];
   }
