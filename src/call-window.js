@@ -30,11 +30,13 @@ let micTrack = null;
 let camTrack = null;
 let screenTrack = null;
 let muted = false;
+// Their sound off on this computer only (two people in one room).
+let silenced = false;
 let camOn = false;
 let camWanted = false;
 let sharing = false;
 let noMic = false;
-let remote = { mute: false, cam: false, share: false };
+let remote = { mute: false, cam: false, share: false, deaf: false };
 let peerStarted = false;
 let connectedOnce = false;
 let torndown = false;
@@ -115,6 +117,13 @@ function renderControls() {
   $('mute-label').textContent = muted ? 'Unmute' : 'Mute';
   mute.disabled = noMic;
   mute.title = noMic ? 'No microphone: you can still listen' : muted ? 'Unmute your microphone' : 'Mute your microphone';
+  const them = R.firstName(view && view.other && view.other.name) || 'them';
+  const silence = $('silence');
+  silence.setAttribute('aria-pressed', String(silenced));
+  $('silence-label').textContent = silenced ? `Unmute ${them}` : `Mute ${them}`;
+  silence.title = silenced
+    ? `Hear ${them} through this computer again`
+    : `Turn ${them}'s sound off on this computer, for when you are in the same room. They still hear you.`;
   const cam = $('camera');
   cam.setAttribute('aria-pressed', String(camOn));
   $('camera-label').textContent = camOn ? 'Camera off' : 'Camera on';
@@ -153,6 +162,8 @@ function renderStage() {
   if (!$('remote-tile').hidden) $('remote-cam-small').play().catch(() => {});
   $('show-self').hidden = !(live && camOn && selfHidden);
   $('remote-muted').hidden = !(live && remote.mute);
+  $('remote-deaf').hidden = !(live && remote.deaf);
+  $('remote-deaf').textContent = `${R.firstName(view && view.other && view.other.name) || 'They'} has your sound off`;
   $('route').hidden = !(view && view.state === 'active' && route);
   $('route').textContent = route === 'relay' ? 'Relayed' : 'Direct';
   if (!$('route').hidden) shownRouteLabel = $('route').textContent;
@@ -858,7 +869,7 @@ let remoteProto = null;
 let protoSent = false;
 
 function sendState() {
-  const msg = { t: 'state', mute: muted || noMic, cam: camOn, share: sharing };
+  const msg = { t: 'state', mute: muted || noMic, cam: camOn, share: sharing, deaf: silenced };
   if (!protoSent && dc && dc.readyState === 'open') {
     msg.proto = PROTO;
     protoSent = true;
@@ -887,7 +898,8 @@ function wireDataChannel() {
     if (msg.t === 'state') {
       if (Number.isFinite(msg.proto)) remoteProto = msg.proto;
       const was = remote.mute;
-      remote = { mute: msg.mute === true, cam: msg.cam === true, share: msg.share === true };
+      remote = { mute: msg.mute === true, cam: msg.cam === true, share: msg.share === true, deaf: msg.deaf === true };
+      if (remote.deaf) seen.remoteDeaf = true;
       if (remote.mute) seen.remoteMuteOn = true;
       if (was && !remote.mute && seen.remoteMuteOn) seen.remoteMuteOffAfter = true;
       if (remote.cam) seen.remoteCam = true;
@@ -1315,7 +1327,9 @@ function teardown() {
   for (const t of [micTrack, camTrack, screenTrack]) if (t) t.stop();
   micTrack = camTrack = screenTrack = null;
   camOn = sharing = false;
-  remote = { mute: false, cam: false, share: false };
+  remote = { mute: false, cam: false, share: false, deaf: false };
+  silenced = false;
+  $('remote-audio').muted = false;
   if (pc) {
     try {
       pc.close();
@@ -1350,6 +1364,7 @@ $('test-done').addEventListener('click', () => Call.close());
 $('close').addEventListener('click', () => Call.close());
 $('open-chat').addEventListener('click', () => Call.openChat());
 $('mute').addEventListener('click', () => setMuted(!muted));
+$('silence').addEventListener('click', () => setSilenced(!silenced));
 $('camera').addEventListener('click', () => {
   // The person's own choice ends an automatic pause.
   if (autoPausedCam && !camOn) showNote('');
@@ -1372,6 +1387,16 @@ function setMuted(on) {
   muted = on;
   if (micTrack) micTrack.enabled = !muted;
   renderControls();
+  sendState();
+}
+
+// Their sound off or on, on this computer only. Nothing changes in what is
+// sent either way; they are told, so a quiet line is not a mystery.
+function setSilenced(on) {
+  silenced = on;
+  $('remote-audio').muted = silenced;
+  renderControls();
+  renderStage();
   sendState();
 }
 
@@ -1404,6 +1429,9 @@ Call.onCommand(async (command) => {
       break;
     case 'mute':
       setMuted(command.on === true);
+      break;
+    case 'silence':
+      setSilenced(command.on === true);
       break;
     case 'picker':
       if (command.open) await openPicker();
@@ -1495,7 +1523,7 @@ async function autotestReport() {
     route,
     reconnects,
     noMic,
-    local: { muted, camOn, sharing },
+    local: { muted, camOn, sharing, silenced, theirAudioMuted: $('remote-audio').muted },
     seen: { ...seen },
     remoteState: { ...remote },
     iceState: pc ? pc.iceConnectionState : null,

@@ -403,14 +403,17 @@ body[data-screen='device-test'] .controls__row[data-for='device-test'] {
   display: none;
 }
 #mute[aria-pressed='true'] .icon-on,
+#silence[aria-pressed='true'] .icon-on,
 #camera[aria-pressed='false'] .icon-on {
   display: none;
 }
 #mute[aria-pressed='true'] .icon-off,
+#silence[aria-pressed='true'] .icon-off,
 #camera[aria-pressed='false'] .icon-off {
   display: block;
 }
-#mute[aria-pressed='true'] {
+#mute[aria-pressed='true'],
+#silence[aria-pressed='true'] {
   border-color: var(--warn);
   color: var(--warn);
 }
