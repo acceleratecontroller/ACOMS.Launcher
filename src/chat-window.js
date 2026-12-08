@@ -276,6 +276,49 @@ function callButton(kind, person, buttons) {
   return btn;
 }
 
+async function placeRoomCall(c, video) {
+  const res = await window.acomsChat.startRoomCall(c.id, video);
+  if (res && !res.ok && res.error) showLocalError(res.error);
+}
+
+function roomCallButton(kind, c, buttons) {
+  const btn = el('button', 'thread__call');
+  btn.type = 'button';
+  btn.append(callIcon(kind, 18));
+  const what = kind === 'video' ? 'Video call' : 'Voice call';
+  btn.setAttribute('aria-label', `${what} in ${c.room.name}`);
+  if (!buttons.enabled) {
+    btn.disabled = true;
+    btn.title = buttons.reason;
+  } else {
+    btn.title = `${what} in ${c.room.name}: rings everyone in the room (up to 5 people in the call)`;
+    btn.addEventListener('click', () => placeRoomCall(c, kind === 'video'));
+  }
+  return btn;
+}
+
+// A call is going in this room: join it, or show it if I am in it.
+function roomJoinButton(c, live, buttons) {
+  const showing = buttons.mode === 'show';
+  const btn = el('button', `thread__call thread__call--join${buttons.enabled ? ' thread__call--live' : ''}`);
+  btn.type = 'button';
+  btn.append(callIcon(live && live.video ? 'video' : 'voice', 16));
+  const n = buttons.count;
+  btn.append(el('span', 'thread__call-words', showing ? 'In call' : `Join call${n ? ` (${n})` : ''}`));
+  if (showing) {
+    btn.title = 'Show the call';
+    btn.addEventListener('click', () => window.acomsChat.focusCall());
+  } else if (!buttons.enabled) {
+    btn.disabled = true;
+    btn.title = buttons.reason;
+  } else {
+    const names = live ? live.members.filter((m) => m.state === 'joined').map((m) => m.name) : [];
+    btn.title = `Join the call${names.length ? ` with ${CallRules.peopleWords(names)}` : ''}`;
+    btn.addEventListener('click', () => placeRoomCall(c, false));
+  }
+  return btn;
+}
+
 // A call in the thread: a centred line, not a bubble.
 function renderCallLine(m) {
   const meId = state.me ? state.me.identityId : null;
@@ -286,7 +329,9 @@ function renderCallLine(m) {
   line.append(callIcon(missed ? 'missed' : info.video ? 'video' : 'voice', 15));
   line.append(el('span', 'call-line__text', CallRules.callLineText(m, meId)));
   line.append(el('span', 'call-line__time', timeOf(m.createdAt)));
-  if (missed && CallRules.callsOn(state.me)) {
+  // "Call back" is for a call from one person; a room's call is joined or
+  // started from the room's header.
+  if (missed && !info.room && CallRules.callsOn(state.me)) {
     const person = activePerson();
     const buttons = CallRules.callButtons(person, state.call);
     const back = el('button', 'call-line__back', 'Call back');
@@ -1755,7 +1800,20 @@ function renderRoomHeader(c) {
   mute.setAttribute('aria-pressed', String(Boolean(c.muted)));
   mute.addEventListener('click', () => window.acomsChat.muteRoom(c.id, !c.muted));
 
-  headerEl.append(roomMark(c.room.icon, 'quiet', 30), title, mute);
+  headerEl.append(roomMark(c.room.icon, 'quiet', 30), title);
+  // Room calls (1.0.60): voice and video buttons; while a call is going in
+  // the room they become one green Join button with how many are in it.
+  if (CallRules.roomCallsOn(state.me)) {
+    const live = (state.roomCalls || []).find((x) => x && x.conversationId === c.id) || null;
+    const meId = state.me ? state.me.identityId : null;
+    const buttons = CallRules.roomButtons(c.id, live, meId, state.call);
+    if (buttons.mode === 'start') {
+      headerEl.append(roomCallButton('voice', c, buttons), roomCallButton('video', c, buttons));
+    } else {
+      headerEl.append(roomJoinButton(c, live, buttons));
+    }
+  }
+  headerEl.append(mute);
   if (state.me && state.me.canManageRooms) {
     const manage = el('button', 'thread__tool', 'Manage');
     manage.type = 'button';

@@ -82,6 +82,8 @@ let highlightId = null;
 // (sync sends the whole list every poll), and the categories the Task
 // Manager uses, for task mode.
 let openQuestions = [];
+// Live calls in my rooms (2026-12-09), for the room header's Join button.
+let roomCalls = [];
 let taskLabels = [];
 let nagShown = {}; // question id -> hour last nagged for (chat-questions.js)
 
@@ -113,7 +115,9 @@ function snapshot() {
     // For "who is on an old Launcher": the newest version this PC knows of.
     versions: [app.getVersion(), updateVersion()],
     // { state, withId, conversationId } — the call this Launcher is on, if any.
-    call: callHooks.summary()
+    call: callHooks.summary(),
+    // Live calls in my rooms: [{ id, conversationId, video, members, max }].
+    roomCalls
   };
 }
 
@@ -307,7 +311,8 @@ async function poll() {
     const activeId = active && active.conversationId ? active.conversationId : null;
 
     try {
-      callHooks.onSync({ me, calls: data.calls });
+      roomCalls = Array.isArray(data.roomCalls) ? data.roomCalls : [];
+      callHooks.onSync({ me, calls: data.calls, roomCalls });
     } catch (err) {
       console.error('calls sync hook failed:', err.message);
     }

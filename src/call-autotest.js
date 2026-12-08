@@ -32,7 +32,10 @@ function start({ role, chat, calls, openChat }) {
   const scenario = process.env.ACOMS_CALL_SCENARIO || 'full';
   const outFile = process.env.ACOMS_CALL_AUTOTEST_OUT || null;
   const shotsDir = process.env.ACOMS_CALL_SHOTS || null;
-  const result = { role, scenario, ok: false, checks: {}, notes: [], errors: [], shots: [] };
+  // In the room call test three Launchers take part: seat a starts it, b and
+  // c answer (both run as "callee", told apart by ACOMS_CALL_SEAT).
+  const seat = process.env.ACOMS_CALL_SEAT || (role === 'caller' ? 'a' : 'b');
+  const result = { role, seat, scenario, ok: false, checks: {}, notes: [], errors: [], shots: [] };
   const t0 = Date.now();
   const log = (line) => result.notes.push(`${((Date.now() - t0) / 1000).toFixed(1)}s ${line}`);
   calls.setDevHooks({ role });
@@ -108,7 +111,8 @@ function start({ role, chat, calls, openChat }) {
     try {
       const img = await w.webContents.capturePage();
       fs.mkdirSync(shotsDir, { recursive: true });
-      const file = path.join(shotsDir, `${scenario}-${role}-${name}.png`);
+      const who = scenario === 'room' ? `seat-${seat}` : role;
+      const file = path.join(shotsDir, `${scenario}-${who}-${name}.png`);
       fs.writeFileSync(file, img.toPNG());
       result.shots.push(file);
     } catch (err) {
@@ -579,10 +583,187 @@ function start({ role, chat, calls, openChat }) {
     });
   }
 
+  // ── A room call: three Launchers in one call ─────────────────────────────
+  // Seat a starts it, b and c answer. Then: everyone hears everyone; a mutes
+  // (b and c see it); a turns b's sound off for itself only; a shares a
+  // screen (b and c see it, tiles beside it); c leaves and joins again from
+  // the room; b and c leave; a, the last one, leaves and the room gets its
+  // line.
+
+  const room = () => (snap().conversations || []).find((c) => c.room);
+  const peerOf = (r, id) => ((r && r.peers) || []).find((p) => p.id === id) || null;
+  const allUp = (r, n) =>
+    Boolean(r && r.group && r.peers.length === n && r.peers.every((p) => p.connected && p.audioBytes > 0));
+
+  async function roomReady() {
+    await waitFor(() => room(), 20000, 'the room');
+    chat.selectConversation(room().id);
+    await mark(`${seat}-ready`);
+  }
+
+  async function roomStarter() {
+    await roomReady();
+    await marked('b-ready', 30000);
+    await marked('c-ready', 30000);
+    const res = await calls.dev.startRoom(room().id, false);
+    if (!res || !res.ok) throw new Error(`could not start the room call: ${res && res.error}`);
+    await waitFor(() => state() === 'active' && cur().call, 10000, 'in the room call');
+    result.callId = cur().call.id;
+    await windowShown();
+    await shot('waiting');
+    await shot('chat-in-call', chatWindow());
+    const first = await until((r) => allUp(r, 2), 45000, 'both others connected with sound');
+    log('all three in');
+    calls.dev.command({ cmd: 'camera', on: true });
+    await until((r) => r.local.camOn, 10000, 'my camera on');
+    // b turns its camera on too: its tile shows the picture.
+    const withCam = await until((r) => peerOf(r, 'p-jd') && peerOf(r, 'p-jd').tileCam && peerOf(r, 'p-jd').cameraFrames > 0, 30000, "b's camera on its tile");
+    await shot('three');
+    // Mute: both others see it.
+    calls.dev.command({ cmd: 'mute', on: true });
+    await marked('b-saw-mute', 20000);
+    await marked('c-saw-mute', 20000);
+    calls.dev.command({ cmd: 'mute', on: false });
+    await marked('b-saw-unmute', 20000);
+    await marked('c-saw-unmute', 20000);
+    // b's sound off on this computer only: c's stays on, and b is told.
+    calls.dev.command({ cmd: 'silence', on: true, id: 'p-jd' });
+    const quiet = await until(
+      (r) => peerOf(r, 'p-jd').silenced && peerOf(r, 'p-jd').audioMuted && !peerOf(r, 'p-third').audioMuted,
+      5000,
+      "b's sound off here only"
+    );
+    await marked('b-saw-deaf', 20000);
+    await shot('one-muted');
+    calls.dev.command({ cmd: 'silence', on: false, id: 'p-jd' });
+    const loud = await until((r) => !peerOf(r, 'p-jd').silenced && !peerOf(r, 'p-jd').audioMuted, 5000, "b's sound back on");
+    // Share a screen: both others see it.
+    calls.dev.command({ cmd: 'share-first' });
+    await until((r) => r.local.sharing, 20000, 'sharing');
+    await marked('b-saw-share', 30000);
+    await marked('c-saw-share', 30000);
+    calls.dev.command({ cmd: 'stop-share' });
+    await until((r) => !r.local.sharing, 5000, 'sharing stopped');
+    // c leaves; the call carries on with b.
+    await mark('c-leave-now');
+    const two = await until((r) => r.peers.length === 1 && r.peers[0].id === 'p-jd' && r.grid.n === '2', 20000, 'c gone, b still here');
+    const stillLive = state() === 'active';
+    await mark('a-saw-c-gone');
+    // c joins again from the room: a new connection to it.
+    await marked('c-back', 45000);
+    const back = await until(
+      (r) => allUp(r, 2) && peerOf(r, 'p-third') && peerOf(r, 'p-third').session === 2,
+      30000,
+      'c back in on a new session'
+    );
+    result.report = await report();
+    await shot('c-back');
+    await mark('a-done');
+    // The others leave; alone again, then the last one out ends it.
+    await until((r) => r.peers.length === 0, 30000, 'everyone else gone');
+    const aloneStillLive = state() === 'active';
+    calls.dev.command({ cmd: 'hangup' });
+    result.endWords = await ended(10000);
+    const line = await waitFor(
+      () => (snap().activeMessages || []).find((x) => x.kind === 'call' && x.payload && x.payload.call && x.payload.call.id === result.callId),
+      20000,
+      "the call's line in the room"
+    );
+    Object.assign(result.checks, {
+      threeConnected: allUp(first, 2),
+      camerasOnTiles: Boolean(withCam),
+      muteSeenByBoth: true,
+      oneMutedForMeOnly: Boolean(quiet && loud),
+      shareSeenByBoth: true,
+      carriedOnWhenOneLeft: Boolean(two) && stillLive,
+      rejoinedOnNewSession: Boolean(back),
+      lastOneOutEndsIt: aloneStillLive && /left the call/i.test(result.endWords),
+      roomLine:
+        line.payload.call.room === true &&
+        line.payload.call.outcome === 'hangup' &&
+        Array.isArray(line.payload.call.people) &&
+        line.payload.call.people.length === 3
+    });
+  }
+
+  async function roomJoiner() {
+    await roomReady();
+    if (seat === 'b') await shot('chat-before', chatWindow());
+    await waitFor(() => state() === 'incoming-ringing' && cur().kind === 'room', 60000, 'the room call ringing');
+    await windowShown();
+    if (seat === 'b') await shot('ringing');
+    // c picks up a little after b, so the two joins are apart.
+    if (seat === 'c') await sleep(2500);
+    calls.dev.answer(false);
+    await waitFor(() => state() === 'active', 20000, 'in the room call');
+    const first = await until((r) => allUp(r, 2), 45000, 'both others connected with sound');
+    if (seat === 'b') calls.dev.command({ cmd: 'camera', on: true });
+    await until((r) => peerOf(r, 'p-dion').remote.mute, 40000, "a's mute");
+    await mark(`${seat}-saw-mute`);
+    await until((r) => !peerOf(r, 'p-dion').remote.mute, 20000, "a's unmute");
+    await mark(`${seat}-saw-unmute`);
+    let toldDeaf = true;
+    if (seat === 'b') {
+      const deaf = await until((r) => peerOf(r, 'p-dion').remote.deaf && /sound off/i.test(peerOf(r, 'p-dion').tileWords), 20000, 'a has my sound off');
+      toldDeaf = Boolean(deaf);
+      await mark('b-saw-deaf');
+    }
+    const share = await until(
+      (r) => r.screenShown && r.grid.inStrip && peerOf(r, 'p-dion').remote.share && peerOf(r, 'p-dion').screenFrames > 0,
+      40000,
+      "a's screen on the stage, tiles beside it"
+    );
+    if (seat === 'b') await shot('share');
+    await mark(`${seat}-saw-share`);
+    const after = await until((r) => !r.screenShown && !r.grid.inStrip, 20000, 'the tiles back on the stage');
+    Object.assign(result.checks, {
+      threeConnected: allUp(first, 2),
+      sawMute: true,
+      toldMySoundIsOff: toldDeaf,
+      sawShare: Boolean(share),
+      tilesBackAfterShare: Boolean(after)
+    });
+    if (seat === 'c') {
+      await marked('c-leave-now', 30000);
+      calls.dev.command({ cmd: 'hangup' });
+      const words = await ended(10000);
+      await marked('a-saw-c-gone', 30000);
+      // Join again, as from the room's Join button.
+      await waitFor(() => (snap().roomCalls || []).some((x) => x.conversationId === room().id), 15000, 'the room still showing a live call');
+      await waitFor(() => state() === 'idle' || state() === 'ended', 5000, 'out of the call');
+      // The room's header offers the call that is going (read from the page:
+      // a covered window's screenshot can be an old picture).
+      const joinWords = await waitFor(
+        () => chatWindow().webContents.executeJavaScript("(document.querySelector('.thread__call--join') || {}).textContent || ''"),
+        10000,
+        'the Join call button in the room'
+      );
+      result.checks.joinButtonInRoom = /Join call \(2\)/.test(joinWords);
+      await shot('chat-join', chatWindow());
+      const res = await calls.dev.startRoom(room().id, false);
+      await waitFor(() => state() === 'active', 20000, 'back in the room call');
+      const back = await until((r) => allUp(r, 2), 45000, 'both others connected again');
+      await mark('c-back');
+      Object.assign(result.checks, {
+        leftCleanly: /left the call/i.test(words),
+        joinedAgain: Boolean(res && res.ok) && Boolean(back)
+      });
+    }
+    await marked('a-done', 90000);
+    result.report = await report();
+    // b first, then c, so a sees them go one at a time.
+    if (seat === 'c') await sleep(1500);
+    calls.dev.command({ cmd: 'hangup' });
+    result.endWords = await ended(10000);
+    result.checks.cleanLeave = /left the call/i.test(result.endWords);
+  }
+
   async function run() {
     await ready();
     const caller = role === 'caller';
     switch (scenario) {
+      case 'room':
+        return caller ? roomStarter() : roomJoiner();
       case 'full':
         return caller ? callerFull() : calleeFull();
       case 'decline':

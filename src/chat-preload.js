@@ -73,6 +73,8 @@ contextBridge.exposeInMainWorld('acomsChat', {
   // call). Resolves to { ok, error? }. focusCall brings the call window forward.
   startCall: (identityId, video) => ipcRenderer.invoke('chat:call-start', identityId, video === true),
   focusCall: () => ipcRenderer.invoke('chat:call-focus'),
+  // Room calls (1.0.60): start a call in a room, or join the one going.
+  startRoomCall: (conversationId, video) => ipcRenderer.invoke('chat:room-call-start', conversationId, video === true),
   // Open the microphone, speaker and camera check (no call needed).
   checkDevices: () => ipcRenderer.invoke('chat:device-test'),
 

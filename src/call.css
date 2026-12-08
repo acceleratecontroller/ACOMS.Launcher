@@ -287,6 +287,220 @@ body[data-screen='ended'] .who__words {
   flex: 1;
 }
 
+/* ── A room call: one tile per person ───────────────────────────────────── */
+.grid {
+  position: absolute;
+  inset: 48px 14px 14px;
+  display: grid;
+  gap: 10px;
+  grid-template-columns: 1fr;
+  grid-auto-rows: 1fr;
+}
+.grid[data-n='2'],
+.grid[data-n='3'],
+.grid[data-n='4'] {
+  grid-template-columns: 1fr 1fr;
+}
+.grid[data-n='5'],
+.grid[data-n='6'] {
+  grid-template-columns: 1fr 1fr 1fr;
+}
+/* Three tiles: the third sits centred under the first two. */
+.grid[data-n='3'] > :nth-child(3) {
+  grid-column: 1 / -1;
+  width: calc(50% - 5px);
+  justify-self: center;
+}
+/* My own picture as one of the tiles. */
+.grid > .tile--self {
+  width: auto;
+  min-width: 0;
+  min-height: 0;
+  aspect-ratio: auto;
+  border-radius: 10px;
+}
+
+/* With tiles up, the big name (the room's) is not needed. */
+.stage--group .who {
+  display: none;
+}
+
+.gtile {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  overflow: hidden;
+  transition: border-color 120ms linear;
+}
+.gtile--talking {
+  border-color: var(--accent);
+}
+
+.gtile__cam {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background: #000;
+}
+
+/* No camera: the name is the picture, with the line that grows as they talk. */
+.gtile__plate {
+  position: absolute;
+  left: 18px;
+  right: 18px;
+  bottom: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.gtile--cam .gtile__plate {
+  display: none;
+}
+.gtile__meter {
+  width: min(160px, 60%);
+  height: 5px;
+  border-radius: 3px;
+  background: var(--card);
+  overflow: hidden;
+}
+.gtile__meter i {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--accent);
+  transition: width 120ms linear;
+}
+.gtile__name {
+  font-size: clamp(22px, 4.6vw, 46px);
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
+}
+.gtile__name span {
+  display: block;
+}
+.gtile__rest {
+  color: var(--muted);
+  font-weight: 300;
+}
+
+/* Over a camera picture: the name small in the corner. */
+.gtile__label {
+  display: none;
+  position: absolute;
+  left: 8px;
+  bottom: 7px;
+  padding: 1px 8px;
+  border-radius: 5px;
+  background: rgba(0, 0, 0, 0.6);
+  font-size: 12px;
+  font-weight: 600;
+}
+.gtile--cam .gtile__label {
+  display: block;
+}
+
+.gtile__status {
+  position: absolute;
+  left: 8px;
+  top: 8px;
+  max-width: calc(100% - 56px);
+  padding: 1px 8px;
+  border-radius: 5px;
+  background: rgba(0, 0, 0, 0.6);
+  color: var(--muted);
+  font-size: 12px;
+}
+.gtile__status--warn {
+  color: var(--warn);
+}
+
+/* This person's sound off or on, on this computer only. Always visible. */
+.gtile__mute {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: rgba(15, 20, 25, 0.85);
+  color: var(--text);
+  cursor: pointer;
+}
+.gtile__mute:hover {
+  background: var(--card-hover);
+}
+.gtile__mute svg {
+  width: 17px;
+  height: 17px;
+}
+.gtile__mute .icon-off,
+.gtile__mute[aria-pressed='true'] .icon-on {
+  display: none;
+}
+.gtile__mute[aria-pressed='true'] .icon-off {
+  display: block;
+}
+.gtile__mute[aria-pressed='true'] {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+
+/* Beside a shared screen: the tiles small, in the strip. */
+.strip .grid {
+  position: static;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: none;
+}
+.strip .gtile {
+  flex: none;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+}
+.strip .grid > :nth-child(3) {
+  width: 100%;
+}
+.strip .grid > .tile--self {
+  flex: none;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+}
+.strip .gtile__plate {
+  left: 10px;
+  right: 10px;
+  bottom: 10px;
+  gap: 6px;
+}
+.strip .gtile__name {
+  font-size: 18px;
+}
+.strip .gtile__status {
+  font-size: 11px;
+}
+@media (max-width: 700px) {
+  .strip .grid {
+    flex-direction: row;
+    height: 100%;
+  }
+  .strip .gtile,
+  .strip .grid > .tile--self {
+    width: auto;
+    height: 100%;
+  }
+}
+
 /* Over their camera: my picture small in the corner. */
 .tile--pip {
   position: absolute;

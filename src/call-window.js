@@ -6,15 +6,19 @@
 // Owns the WebRTC connection; the main process (calls.js) owns the call's
 // state and every word with the server, and tells this page what to show.
 //
-// One connection, three FIXED lanes made by the caller in this order: voice,
-// camera, screen (plus one data channel). Turning the camera or a screen share
-// on or off swaps what is in its lane (replaceTrack), so nothing is
-// renegotiated mid-call. Mute, camera and share state, and an instant "bye",
-// go over the data channel so the other screen changes at once.
+// One connection per person I am talking to: one in a call between two
+// people, up to four in a room call (2026-12-09), where every Launcher
+// connects straight to each of the others. Each connection has FIXED lanes
+// made by its caller in this order: voice, camera, screen (plus one data
+// channel). Turning the camera or a screen share on or off swaps what is in
+// its lane (replaceTrack), so nothing is renegotiated mid-call. Mute, camera
+// and share state, and an instant "bye", go over the data channel so the
+// other screen changes at once.
 //
-// Only the caller ever makes an offer: the first once the call is answered,
-// and a fresh one (an ICE restart) when the connection drops. The callee asks
-// for one with a "restart" signal.
+// On each connection only its caller ever makes an offer: the first once the
+// call is answered, and a fresh one (an ICE restart) when the connection
+// drops. The callee asks for one with a "restart" signal. In a room call the
+// caller of a pair is whoever joined later.
 //
 // Everything a person sees is put on the page with textContent.
 
@@ -23,31 +27,37 @@ const R = window.acomsCallRules;
 const $ = (id) => document.getElementById(id);
 
 let view = null; // the state from the main process
-let pc = null;
-let dc = null;
-let lanes = null; // { audio, camera, screen } RTCRtpTransceivers
+// Everyone I am connected to, by identity id (makePeer, further down).
+const peers = new Map();
 let micTrack = null;
 let camTrack = null;
 let screenTrack = null;
 let muted = false;
-// Their sound off on this computer only (two people in one room).
-let silenced = false;
 let camOn = false;
 let camWanted = false;
 let sharing = false;
 let noMic = false;
-let remote = { mute: false, cam: false, share: false, deaf: false };
-let peerStarted = false;
-let connectedOnce = false;
+let started = false; // the call went live in this window
+let connectedOnce = false; // any connection has been up
 let torndown = false;
-let signalChain = Promise.resolve();
-let pendingCandidates = [];
+let mediaReady = Promise.resolve(); // my microphone (and camera) are open
 let reconnects = 0;
-let lastRestartAt = 0;
 let route = null;
 let devices = [];
 let speakerId = '';
-const timers = { connect: null, disconnect: null, recover: null, stats: null, clock: null, ask: null, note: null, level: null };
+const timers = { stats: null, clock: null, note: null, level: null };
+
+// A room call (several people) rather than a call with one person.
+const isGroup = () => Boolean(view && view.group);
+// The one connection of a call between two people.
+const mainPeer = () => peers.values().next().value || null;
+const NO_REMOTE = Object.freeze({ mute: false, cam: false, share: false, deaf: false });
+const anyLanes = () => [...peers.values()].some((p) => p.lanes && !p.closed);
+const liveNow = () => Boolean(view && (view.state === 'connecting' || view.state === 'active'));
+// Something done to my lane in every connection.
+function eachLanes(fn) {
+  return Promise.all([...peers.values()].filter((p) => p.lanes && !p.closed).map((p) => fn(p.lanes)));
+}
 let selfHidden = false; // the person hid their own preview (they are still seen)
 let deviceTestMode = false;
 // Reconnect bookkeeping, also what the dev autopilot reports.
@@ -91,25 +101,38 @@ function render() {
   }
   if (deviceTestMode) leaveDeviceTest();
   const name = (view.other && view.other.name) || 'Someone';
-  document.title = `Call with ${name}`;
+  document.title = isGroup() ? `Call in ${name}` : `Call with ${name}`;
+  document.body.classList.toggle('is-group', isGroup());
   $('remote-tile-label').textContent = name;
-  const first = name.trim().split(' ')[0];
-  $('name-first').textContent = first;
-  $('name-rest').textContent = name.trim().slice(first.length).trim();
+  setWhoName();
   renderWords();
   $('detail').textContent = view.detail || '';
   $('answer-video').hidden = false;
 
-  if (screen === 'incoming-ringing') startTone('in');
-  else if (screen === 'outgoing-ringing') startTone('out');
-  else stopTone();
-
-  if ((screen === 'connecting' || screen === 'active') && view.peerReady && !peerStarted) startPeer();
+  if ((screen === 'connecting' || screen === 'active') && view.peerReady) {
+    if (!started) startPeers();
+    if (isGroup()) reconcilePeers();
+  }
   if (screen === 'ended') teardown();
+
+  // Waiting alone in a room call while it rings for the others sounds like
+  // ringing out.
+  const waiting = isGroup() && screen === 'active' && peers.size === 0 && (view.ringing || []).length > 0;
+  if (screen === 'incoming-ringing') startTone('in');
+  else if (screen === 'outgoing-ringing' || waiting) startTone('out');
+  else stopTone();
 
   renderControls();
   renderStage();
   renderClock();
+}
+
+// The big name: the person, or the room.
+function setWhoName() {
+  const name = ((view && view.other && view.other.name) || 'Someone').trim();
+  const first = name.split(' ')[0];
+  $('name-first').textContent = first;
+  $('name-rest').textContent = name.slice(first.length).trim();
 }
 
 function renderControls() {
@@ -120,6 +143,9 @@ function renderControls() {
   mute.title = noMic ? 'No microphone: you can still listen' : muted ? 'Unmute your microphone' : 'Mute your microphone';
   const them = R.firstName(view && view.other && view.other.name) || 'them';
   const silence = $('silence');
+  // In a room call each person's tile has its own.
+  silence.hidden = isGroup();
+  const silenced = Boolean(!isGroup() && mainPeer() && mainPeer().silenced);
   silence.setAttribute('aria-pressed', String(silenced));
   $('silence-label').textContent = silenced ? `Unmute ${them}` : `Mute ${them}`;
   silence.title = silenced
@@ -133,8 +159,8 @@ function renderControls() {
   share.setAttribute('aria-pressed', String(sharing));
   $('share-label').textContent = sharing ? 'Stop sharing' : 'Share screen';
   share.title = sharing ? 'Stop sharing your screen' : 'Share a screen or a window';
-  const live = view && (view.state === 'connecting' || view.state === 'active');
-  for (const id of ['camera', 'share']) $(id).disabled = !live || !lanes;
+  const live = liveNow();
+  for (const id of ['camera', 'share']) $(id).disabled = !live || (!isGroup() && !anyLanes());
 }
 
 // The words beside the voice line: what the call is doing (Calling…, Call
@@ -147,17 +173,38 @@ function renderWords() {
 // Their voice as a line: how loud the sound arriving from them is, read from
 // the connection (no extra audio processing). Flat when they are muted, when
 // I have their sound off, and when there is no call.
-function sampleLevel() {
+function levelOf(p) {
   let level = 0;
-  const live = Boolean(view && view.state === 'active' && lanes && !remote.mute && !silenced);
-  if (live) {
+  if (view && view.state === 'active' && p.lanes && !p.closed && !p.remote.mute && !p.silenced) {
     try {
-      for (const src of lanes.audio.receiver.getSynchronizationSources()) level = Math.max(level, src.audioLevel || 0);
+      for (const src of p.lanes.audio.receiver.getSynchronizationSources()) level = Math.max(level, src.audioLevel || 0);
     } catch {
       level = 0;
     }
   }
-  $('level').style.width = `${Math.min(100, Math.round(Math.sqrt(level) * 130))}%`;
+  return level;
+}
+
+const levelWidth = (level) => `${Math.min(100, Math.round(Math.sqrt(level) * 130))}%`;
+
+function sampleLevel() {
+  if (isGroup()) {
+    // Each person's own line, on their tile.
+    for (const p of peers.values()) {
+      if (!p.tile) continue;
+      const level = levelOf(p);
+      p.tile.meter.style.width = levelWidth(level);
+      const now = level > 0.02;
+      if (now !== p.talking) {
+        p.talking = now;
+        p.tile.root.classList.toggle('gtile--talking', now);
+      }
+    }
+    return;
+  }
+  const p = mainPeer();
+  const level = p ? levelOf(p) : 0;
+  $('level').style.width = levelWidth(level);
   const now = level > 0.02;
   if (now !== talking) {
     talking = now;
@@ -166,7 +213,13 @@ function sampleLevel() {
 }
 
 function renderStage() {
-  const live = Boolean(view && (view.state === 'connecting' || view.state === 'active'));
+  if (isGroup()) {
+    renderGroupStage();
+    return;
+  }
+  const live = liveNow();
+  const remote = mainPeer() ? mainPeer().remote : NO_REMOTE;
+  $('ringing').hidden = true;
   const showScreen = live && remote.share;
   const showCam = live && remote.cam;
   $('remote-screen').hidden = !showScreen;
@@ -349,7 +402,7 @@ async function getMic({ useDefault = false } = {}) {
   noMic = false;
   // On the computer's default: remember which device that was, to follow it.
   micDefaultKey = pick.id ? null : R.defaultKey(allDevices, 'audioinput');
-  if (lanes) await lanes.audio.sender.replaceTrack(micTrack).catch(() => {});
+  await eachLanes((l) => l.audio.sender.replaceTrack(micTrack).catch(() => {}));
   if (old && old !== micTrack) old.stop();
   if (pick.fellBack) showNote('Your chosen microphone is not plugged in. Using the computer’s default.');
   else if (R.isHandsFree(micTrack.label)) showNote(HANDS_FREE_TIP, 12000);
@@ -360,7 +413,7 @@ async function setCamera(on, { useDefault = false } = {}) {
   camWanted = on;
   if (!on) {
     camOn = false;
-    if (lanes) await lanes.camera.sender.replaceTrack(null).catch(() => {});
+    await eachLanes((l) => l.camera.sender.replaceTrack(null).catch(() => {}));
     if (camTrack) camTrack.stop();
     camTrack = null;
     $('local-cam').srcObject = null;
@@ -408,7 +461,7 @@ async function setCamera(on, { useDefault = false } = {}) {
   camTrack.addEventListener('ended', () => deviceGone('camera'));
   $('local-cam').srcObject = new MediaStream([camTrack]);
   camOn = true;
-  if (lanes) await lanes.camera.sender.replaceTrack(camTrack).catch(() => {});
+  await eachLanes((l) => l.camera.sender.replaceTrack(camTrack).catch(() => {}));
   // Re-apply the camera's settings with the picture in the lane: settings
   // applied while the lane was empty left the encoder idle (seen 2026-12-04,
   // Electron 33: frames 0 until set again).
@@ -422,8 +475,11 @@ async function setCamera(on, { useDefault = false } = {}) {
 
 async function applySpeaker(id) {
   speakerId = id || '';
-  const audio = $('remote-audio');
-  if (typeof audio.setSinkId === 'function') {
+  // The one sound element of a call between two people, and each person's in
+  // a room call.
+  const all = new Set([$('remote-audio'), ...[...peers.values()].map((p) => p.audioEl).filter(Boolean)]);
+  for (const audio of all) {
+    if (typeof audio.setSinkId !== 'function') continue;
     try {
       await audio.setSinkId(speakerId);
     } catch {
@@ -699,7 +755,7 @@ async function saveDevice(kind, select) {
 
 $('pick-mic').addEventListener('change', async () => {
   await saveDevice('mic', $('pick-mic'));
-  if (peerStarted && !torndown) await getMic();
+  if (started && !torndown) await getMic();
   startChecks();
 });
 $('pick-speaker').addEventListener('change', async () => {
@@ -835,7 +891,7 @@ function shareMax() {
 
 async function shareSource(id) {
   $('picker').hidden = true;
-  if (!lanes) return;
+  if (!liveNow() || (!isGroup() && !anyLanes())) return;
   const ok = await Call.pickSource(id);
   if (!ok) {
     showNote('That screen or window is no longer there.');
@@ -856,7 +912,7 @@ async function shareSource(id) {
   // Text on a shared screen should stay sharp rather than smooth.
   screenTrack.contentHint = 'detail';
   screenTrack.addEventListener('ended', () => stopShare());
-  await lanes.screen.sender.replaceTrack(screenTrack).catch(() => {});
+  await eachLanes((l) => l.screen.sender.replaceTrack(screenTrack).catch(() => {}));
   if (old && old !== screenTrack) old.stop();
   sharing = true;
   renderControls();
@@ -865,7 +921,7 @@ async function shareSource(id) {
 }
 
 async function stopShare() {
-  if (lanes) await lanes.screen.sender.replaceTrack(null).catch(() => {});
+  await eachLanes((l) => l.screen.sender.replaceTrack(null).catch(() => {}));
   if (screenTrack) screenTrack.stop();
   screenTrack = null;
   sharing = false;
@@ -874,101 +930,324 @@ async function stopShare() {
   tuneSenders();
 }
 
-// ── The connection ─────────────────────────────────────────────────────────
+// ── The connections ────────────────────────────────────────────────────────
+// One per person I am talking to: a single one in a call between two people,
+// up to four in a room call. Each has the same fixed lanes and its own data
+// channel; my microphone, camera and screen go into every one of them.
 
-function sendDc(msg) {
-  if (dc && dc.readyState === 'open') {
+function makePeer({ id, name, session, role }) {
+  const p = {
+    id,
+    name: name || 'Someone',
+    // Which of their joins this is (room calls). Set-up messages carry it.
+    session: session || 0,
+    // 'caller' makes the offers to this person; 'callee' answers them.
+    role,
+    pc: null,
+    dc: null,
+    lanes: null, // { audio, camera, screen, sound } RTCRtpTransceivers
+    remote: { mute: false, cam: false, share: false, deaf: false },
+    // Their sound off on this computer only (two people in one room).
+    silenced: false,
+    connectedOnce: false,
+    closed: false,
+    failed: false,
+    reconnecting: false,
+    chain: Promise.resolve(),
+    pendingCandidates: [],
+    reconnects: 0,
+    lastRestartAt: 0,
+    route: null,
+    remoteProto: null,
+    protoSent: false,
+    theyWatch: { cam: true, screen: true }, // are they looking?
+    talking: false,
+    timers: { connect: null, disconnect: null, recover: null, ask: null },
+    audioEl: null,
+    camStream: null,
+    screenStream: null,
+    tile: null
+  };
+  peers.set(id, p);
+  if (isGroup()) buildTile(p);
+  return p;
+}
+
+function signal(p, kind, payload) {
+  Call.signal(kind, payload, isGroup() ? { id: p.id, session: p.session } : null);
+}
+
+function sendDcTo(p, msg) {
+  if (p.dc && p.dc.readyState === 'open') {
     try {
-      dc.send(JSON.stringify(msg));
+      p.dc.send(JSON.stringify(msg));
     } catch {
       // closing
     }
   }
 }
 
+function sendDc(msg) {
+  for (const p of peers.values()) sendDcTo(p, msg);
+}
+
 // The data channel's own little protocol. Every message is { t, ... }; the
 // first "state" carries proto, so a newer Launcher knows what this one
 // speaks. Unknown types and unknown keys are ignored, never an error.
-//   state  { mute, cam, share, proto }   what I am sending
+//   state  { mute, cam, share, deaf, proto }  what I am sending; deaf = I have
+//                                             YOUR sound off on my computer
 //   watch  { cam, screen }               whether I am looking (window shown)
 //   net    { level }                      my own connection: good|fair|poor
 //   bye    {}                             I hung up
 const PROTO = 1;
-let remoteProto = null;
-let protoSent = false;
 
-function sendState() {
-  const msg = { t: 'state', mute: muted || noMic, cam: camOn, share: sharing, deaf: silenced };
-  if (!protoSent && dc && dc.readyState === 'open') {
-    msg.proto = PROTO;
-    protoSent = true;
+function sendState(only) {
+  for (const p of only ? [only] : [...peers.values()]) {
+    const msg = { t: 'state', mute: muted || noMic, cam: camOn, share: sharing, deaf: p.silenced };
+    if (!p.protoSent && p.dc && p.dc.readyState === 'open') {
+      msg.proto = PROTO;
+      p.protoSent = true;
+    }
+    sendDcTo(p, msg);
   }
-  sendDc(msg);
 }
 
 function sendWatch() {
   sendDc({ t: 'watch', cam: watching, screen: watching });
 }
 
-function wireDataChannel() {
-  dc.addEventListener('open', () => {
-    sendState();
-    sendWatch();
-    if (net.mine) sendDc({ t: 'net', level: net.mine });
+function wireDataChannel(p) {
+  p.dc.addEventListener('open', () => {
+    sendState(p);
+    sendDcTo(p, { t: 'watch', cam: watching, screen: watching });
+    if (net.mine) sendDcTo(p, { t: 'net', level: net.mine });
   });
-  dc.addEventListener('message', (event) => {
+  p.dc.addEventListener('message', (event) => {
     let msg = null;
     try {
       msg = JSON.parse(event.data);
     } catch {
       return;
     }
-    if (!msg || typeof msg !== 'object') return;
+    if (!msg || typeof msg !== 'object' || p.closed) return;
     if (msg.t === 'state') {
-      if (Number.isFinite(msg.proto)) remoteProto = msg.proto;
-      const was = remote.mute;
-      remote = { mute: msg.mute === true, cam: msg.cam === true, share: msg.share === true, deaf: msg.deaf === true };
-      if (remote.deaf) seen.remoteDeaf = true;
-      if (remote.mute) seen.remoteMuteOn = true;
-      if (was && !remote.mute && seen.remoteMuteOn) seen.remoteMuteOffAfter = true;
-      if (remote.cam) seen.remoteCam = true;
-      if (remote.share) seen.remoteShare = true;
+      if (Number.isFinite(msg.proto)) p.remoteProto = msg.proto;
+      const was = p.remote.mute;
+      p.remote = { mute: msg.mute === true, cam: msg.cam === true, share: msg.share === true, deaf: msg.deaf === true };
+      if (p.remote.deaf) seen.remoteDeaf = true;
+      if (p.remote.mute) seen.remoteMuteOn = true;
+      if (was && !p.remote.mute && seen.remoteMuteOn) seen.remoteMuteOffAfter = true;
+      if (p.remote.cam) seen.remoteCam = true;
+      if (p.remote.share) seen.remoteShare = true;
       renderStage();
     } else if (msg.t === 'watch') {
       // They are not looking (window minimised): stop sending them pictures.
-      theyWatch = { cam: msg.cam !== false, screen: msg.screen !== false };
-      seen.theyStoppedWatching = seen.theyStoppedWatching || !theyWatch.cam;
-      if (seen.theyStoppedWatching && theyWatch.cam) seen.theyCameBack = true;
+      p.theyWatch = { cam: msg.cam !== false, screen: msg.screen !== false };
+      seen.theyStoppedWatching = seen.theyStoppedWatching || !p.theyWatch.cam;
+      if (seen.theyStoppedWatching && p.theyWatch.cam) seen.theyCameBack = true;
       tuneSenders();
     } else if (msg.t === 'net') {
       if (['good', 'fair', 'poor'].includes(msg.level)) net.theirs = msg.level;
       renderNet();
     } else if (msg.t === 'bye') {
+      if (isGroup()) {
+        // One person left; the call carries on. Drop them now rather than
+        // wait for the server to say so, and do not reconnect to that join.
+        goneSessions.add(`${p.id}:${p.session}`);
+        closePeer(p);
+      }
       Call.remoteBye();
     }
   });
 }
 
-// What I receive, kept per person and kind rather than as "lanes 0 to 2
-// belong to the other person", so a call with more people can reuse this
-// window later. One person today.
+// People who said goodbye, as "id:session", until the server's list catches up.
+const goneSessions = new Set();
+
+// What I receive, kept per person and kind.
 const remoteTracks = new Map(); // identityId -> { audio, camera, screen, sound }
 
-function attachRemote() {
-  const who = (view.other && view.other.identityId) || 'peer';
-  remoteTracks.set(who, {
-    audio: lanes.audio.receiver.track,
-    camera: lanes.camera.receiver.track,
-    screen: lanes.screen.receiver.track,
-    sound: lanes.sound ? lanes.sound.receiver.track : null
-  });
-  const t = remoteTracks.get(who);
-  $('remote-audio').srcObject = new MediaStream([t.audio]);
-  const cam = new MediaStream([t.camera]);
-  $('remote-cam').srcObject = cam;
-  $('remote-cam-small').srcObject = cam;
-  $('remote-screen').srcObject = new MediaStream([t.screen]);
+function attachRemote(p) {
+  const t = {
+    audio: p.lanes.audio.receiver.track,
+    camera: p.lanes.camera.receiver.track,
+    screen: p.lanes.screen.receiver.track,
+    sound: p.lanes.sound ? p.lanes.sound.receiver.track : null
+  };
+  remoteTracks.set(p.id, t);
+  p.camStream = new MediaStream([t.camera]);
+  p.screenStream = new MediaStream([t.screen]);
+  if (!isGroup()) {
+    p.audioEl = $('remote-audio');
+    $('remote-cam').srcObject = p.camStream;
+    $('remote-cam-small').srcObject = p.camStream;
+    $('remote-screen').srcObject = p.screenStream;
+  }
+  p.audioEl.srcObject = new MediaStream([t.audio]);
+  p.audioEl.muted = p.silenced;
   applySpeaker(speakerId);
+  renderStage();
+}
+
+// ── A room call's tiles ────────────────────────────────────────────────────
+// One per person: their camera, or their name with the line that grows as
+// they talk, a few words of status, and a button to turn their sound off on
+// this computer only.
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const SOUND_ON = 'M11 5L6 9H2v6h4l5 4V5zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14';
+const SOUND_OFF = 'M11 5L6 9H2v6h4l5 4V5zM23 9l-6 6M17 9l6 6';
+
+function tag(name, className, text) {
+  const el = document.createElement(name);
+  if (className) el.className = className;
+  if (text) el.textContent = text;
+  return el;
+}
+
+function icon(d, className) {
+  const s = document.createElementNS(SVG_NS, 'svg');
+  s.setAttribute('viewBox', '0 0 24 24');
+  s.setAttribute('aria-hidden', 'true');
+  s.setAttribute('class', className);
+  const path = document.createElementNS(SVG_NS, 'path');
+  path.setAttribute('d', d);
+  s.append(path);
+  return s;
+}
+
+function buildTile(p) {
+  const root = tag('div', 'gtile');
+  root.dataset.id = p.id;
+  const cam = tag('video', 'gtile__cam');
+  cam.autoplay = true;
+  cam.playsInline = true;
+  cam.muted = true;
+  cam.hidden = true;
+  const plate = tag('div', 'gtile__plate');
+  const meterBox = tag('span', 'gtile__meter');
+  meterBox.setAttribute('aria-hidden', 'true');
+  const meter = tag('i');
+  meterBox.append(meter);
+  const name = tag('div', 'gtile__name');
+  const first = tag('span', 'gtile__first');
+  const rest = tag('span', 'gtile__rest');
+  name.append(first, rest);
+  plate.append(meterBox, name);
+  const label = tag('span', 'gtile__label');
+  const status = tag('span', 'gtile__status');
+  const btn = tag('button', 'gtile__mute');
+  btn.type = 'button';
+  btn.setAttribute('aria-pressed', 'false');
+  btn.append(icon(SOUND_ON, 'icon-on'), icon(SOUND_OFF, 'icon-off'));
+  btn.addEventListener('click', () => setSilenced(!p.silenced, p));
+  const audio = tag('audio');
+  audio.autoplay = true;
+  root.append(cam, plate, label, status, btn, audio);
+  p.tile = { root, cam, meter, first, rest, label, status, btn };
+  p.audioEl = audio;
+  // Before my own picture, which stays last.
+  const mine = $('self-tile');
+  if (mine.parentNode === $('grid')) $('grid').insertBefore(root, mine);
+  else $('grid').append(root);
+}
+
+function drawTile(p) {
+  const t = p.tile;
+  if (!t) return;
+  const showCam = Boolean(p.remote.cam && p.lanes && p.connectedOnce);
+  if (showCam && t.cam.srcObject !== p.camStream) t.cam.srcObject = p.camStream;
+  if (showCam && t.cam.hidden) t.cam.play().catch(() => {});
+  t.cam.hidden = !showCam;
+  t.root.classList.toggle('gtile--cam', showCam);
+  const first = R.firstName(p.name);
+  t.first.textContent = first;
+  t.rest.textContent = p.name.trim().slice(first.length).trim();
+  t.label.textContent = p.name;
+  const words = [];
+  let warn = false;
+  if (!p.connectedOnce) {
+    words.push(p.failed ? 'Cannot connect' : 'Connecting…');
+    warn = p.failed;
+  } else if (p.reconnecting) {
+    words.push('Reconnecting…');
+    warn = true;
+  } else {
+    if (p.remote.share) words.push('Sharing their screen');
+    if (p.remote.mute) words.push('Muted');
+    if (p.silenced) words.push('Sound off for you');
+    if (p.remote.deaf) words.push('Has your sound off');
+  }
+  t.status.textContent = words.join(' · ');
+  t.status.hidden = words.length === 0;
+  t.status.classList.toggle('gtile__status--warn', warn);
+  t.root.title = p.failed
+    ? `This computer and ${first}'s could not reach each other on these networks. Still trying.`
+    : '';
+  t.btn.setAttribute('aria-pressed', String(p.silenced));
+  t.btn.setAttribute('aria-label', p.silenced ? `Unmute ${first}` : `Mute ${first}`);
+  t.btn.title = p.silenced
+    ? `Hear ${first} through this computer again`
+    : `Turn ${first}'s sound off on this computer, for when you are in the same room. They still hear you.`;
+}
+
+// The stage in a room call: everyone's tiles in a grid; when someone shares
+// a screen it takes the stage and the tiles go in the strip beside it.
+function renderGroupStage() {
+  const live = Boolean(view && (view.state === 'connecting' || view.state === 'active'));
+  const list = [...peers.values()];
+  const sharer = live ? list.find((p) => p.remote.share && p.lanes && p.connectedOnce) || null : null;
+  const screen = $('remote-screen');
+  if (sharer && screen.srcObject !== sharer.screenStream) {
+    screen.srcObject = sharer.screenStream;
+    screen.play().catch(() => {});
+  }
+  screen.hidden = !sharer;
+  $('remote-cam').hidden = true;
+  $('remote-tile').hidden = true;
+
+  const grid = $('grid');
+  const stage = $('stage');
+  const strip = $('strip');
+  const moved = grid.parentNode !== (sharer ? strip : stage);
+  if (moved) {
+    if (sharer) strip.prepend(grid);
+    else stage.insertBefore(grid, $('who'));
+  }
+  // My own picture is one of the tiles once anyone else is in (it never
+  // covers a person); alone, it sits small in the corner as in any call.
+  const selfShown = live && camOn && !selfHidden;
+  const selfInGrid = list.length > 0;
+  grid.hidden = !live || list.length === 0;
+  grid.dataset.n = String(list.length + (selfShown && selfInGrid ? 1 : 0));
+  for (const p of list) {
+    drawTile(p);
+    if (moved && p.tile && !p.tile.cam.hidden) p.tile.cam.play().catch(() => {});
+  }
+  stage.classList.toggle('stage--video', Boolean(sharer));
+  stage.classList.toggle('stage--group', live && list.length > 0 && !sharer);
+
+  const tile = $('self-tile');
+  const home = selfInGrid ? grid : stage;
+  if (tile.parentNode !== home || (selfInGrid && grid.lastElementChild !== tile)) {
+    home.append(tile);
+    $('local-cam').play().catch(() => {});
+  }
+  tile.classList.toggle('tile--pip', !selfInGrid);
+  tile.hidden = !selfShown;
+  strip.hidden = !sharer;
+  $('show-self').hidden = !(live && camOn && selfHidden);
+  for (const id of ['remote-muted', 'remote-deaf', 'route', 'net']) $(id).hidden = true;
+  const ringing = (view && view.ringing) || [];
+  $('ringing').hidden = !(live && list.length > 0 && ringing.length > 0);
+  $('ringing').textContent = `Ringing ${R.peopleWords(ringing)}`;
+  // The corner label over a shared screen says whose it is.
+  if (sharer) {
+    $('name-first').textContent = `${R.firstName(sharer.name)}'s screen`;
+    $('name-rest').textContent = '';
+  } else {
+    setWhoName();
+  }
 }
 
 // ── Sending well ───────────────────────────────────────────────────────────
@@ -979,9 +1258,11 @@ function attachRemote() {
 //   screen: keep it sharp (resolution over smoothness), 2.5 Mbps, 15 frames,
 //     high priority
 // Lanes the other side is not looking at (window minimised) are paused.
+// In a room call with three or more people everything is sent once per
+// person, so the camera goes at half size and half the bitrate, and the
+// screen at 1.5 Mbps.
 
 let watching = true; // is my call window on screen (not minimised or hidden)?
-let theyWatch = { cam: true, screen: true }; // are they?
 let autoPausedCam = false;
 
 async function tune(sender, edit) {
@@ -997,39 +1278,43 @@ async function tune(sender, edit) {
 }
 
 async function tuneSenders() {
-  if (!lanes || !connectedOnce) return; // encodings exist once negotiated
-  await tune(lanes.audio.sender, (p, e) => {
-    e.priority = 'high';
-    e.networkPriority = 'high';
-  });
-  await tune(lanes.camera.sender, (p, e) => {
-    e.active = theyWatch.cam;
-    if (sharing) {
-      e.maxBitrate = 300000;
-      e.scaleResolutionDownBy = 2;
+  const many = peers.size >= 2;
+  for (const peer of [...peers.values()]) {
+    const lanes = peer.lanes;
+    if (!lanes || !peer.connectedOnce || peer.closed) continue; // encodings exist once negotiated
+    await tune(lanes.audio.sender, (p, e) => {
+      e.priority = 'high';
+      e.networkPriority = 'high';
+    });
+    await tune(lanes.camera.sender, (p, e) => {
+      e.active = peer.theyWatch.cam;
+      if (sharing) {
+        e.maxBitrate = 300000;
+        e.scaleResolutionDownBy = 2;
+        e.maxFramerate = 15;
+        e.priority = 'low';
+        e.networkPriority = 'low';
+      } else {
+        e.maxBitrate = many ? 500000 : 1000000;
+        e.scaleResolutionDownBy = many ? 2 : 1;
+        e.maxFramerate = 24;
+        e.priority = 'medium';
+        e.networkPriority = 'medium';
+      }
+    });
+    await tune(lanes.screen.sender, (p, e) => {
+      p.degradationPreference = 'maintain-resolution';
+      e.active = peer.theyWatch.screen;
+      e.maxBitrate = many ? 1500000 : 2500000;
       e.maxFramerate = 15;
-      e.priority = 'low';
-      e.networkPriority = 'low';
-    } else {
-      e.maxBitrate = 1000000;
-      e.scaleResolutionDownBy = 1;
-      e.maxFramerate = 24;
-      e.priority = 'medium';
-      e.networkPriority = 'medium';
-    }
-  });
-  await tune(lanes.screen.sender, (p, e) => {
-    p.degradationPreference = 'maintain-resolution';
-    e.active = theyWatch.screen;
-    e.maxBitrate = 2500000;
-    e.maxFramerate = 15;
-    e.priority = 'high';
-    e.networkPriority = 'high';
-    // If the capture came in bigger than 1920 wide (the size cap not
-    // honoured), scale it down here instead.
-    const w = screenTrack ? screenTrack.getSettings().width || 0 : 0;
-    e.scaleResolutionDownBy = w > shareMax().width ? w / shareMax().width : 1;
-  });
+      e.priority = 'high';
+      e.networkPriority = 'high';
+      // If the capture came in bigger than 1920 wide (the size cap not
+      // honoured), scale it down here instead.
+      const w = screenTrack ? screenTrack.getSettings().width || 0 : 0;
+      e.scaleResolutionDownBy = w > shareMax().width ? w / shareMax().width : 1;
+    });
+  }
 }
 
 // Voice with RED (redundant copies, survives heavy loss) where this
@@ -1053,31 +1338,42 @@ function preferRed(transceiver) {
 }
 
 // ── Measuring the call ─────────────────────────────────────────────────────
+// Taken on one connection (the first that is up). In a room call it is only
+// kept for the end-of-call record: the weak-connection words and the
+// automatic camera pause are for a call between two people.
 
 const net = { mine: null, theirs: null };
 let samples = [];
 let lastSample = null;
+let sampledPeer = null;
 
 async function sampleQuality() {
-  if (!pc || torndown || !lanes) return;
+  const peer = [...peers.values()].find((x) => x.pc && x.lanes && x.connectedOnce && !x.closed);
+  if (!peer || torndown) return;
+  if (sampledPeer !== peer) {
+    sampledPeer = peer;
+    lastSample = null;
+  }
   let reports;
   try {
-    reports = [...(await pc.getStats()).values()];
+    reports = [...(await peer.pc.getStats()).values()];
   } catch {
     return;
   }
-  const mids = { audio: lanes.audio.mid, camera: lanes.camera.mid, screen: lanes.screen.mid };
+  const mids = { audio: peer.lanes.audio.mid, camera: peer.lanes.camera.mid, screen: peer.lanes.screen.mid };
   const sample = R.sampleFromStats(reports, lastSample, mids);
   lastSample = sample;
   samples.push(sample);
   if (samples.length > 900) samples = samples.slice(-900); // half an hour of readings
   const r = R.routeFromStats(reports);
+  if (r) peer.route = r;
   if (r && r !== route) {
     route = r;
     renderStage();
   }
   if (sample.audioCodec === 'red') red = 'in use';
   Call.stats({ route, quality: R.summariseQuality(samples) });
+  if (isGroup()) return;
   // My own connection, and tell them.
   const level = R.recentLevel(samples);
   if (level && level !== net.mine) {
@@ -1095,6 +1391,10 @@ async function sampleQuality() {
 
 function renderNet() {
   const el = $('net');
+  if (isGroup()) {
+    el.hidden = true;
+    return;
+  }
   const worst = [net.mine, net.theirs].includes('poor') ? 'poor' : [net.mine, net.theirs].includes('fair') ? 'fair' : null;
   const words = R.weakWords(net.mine, net.theirs, view && view.other && view.other.name);
   const live = view && view.state === 'active';
@@ -1120,18 +1420,20 @@ function setWatching(on) {
 function networkChanged() {
   if (!connectedOnce || torndown) return;
   recon.networkRestarts += 1;
-  signalChain = signalChain.then(restart);
+  for (const p of peers.values()) {
+    if (p.connectedOnce && !p.closed) p.chain = p.chain.then(() => restart(p));
+  }
 }
 window.addEventListener('online', networkChanged);
 if (navigator.connection && typeof navigator.connection.addEventListener === 'function') {
   navigator.connection.addEventListener('change', networkChanged);
 }
 
-async function applyLocalTracks() {
-  if (!lanes) return;
-  if (micTrack) await lanes.audio.sender.replaceTrack(micTrack).catch(() => {});
-  if (camTrack) await lanes.camera.sender.replaceTrack(camTrack).catch(() => {});
-  if (screenTrack) await lanes.screen.sender.replaceTrack(screenTrack).catch(() => {});
+async function applyLocalTracks(p) {
+  if (!p.lanes || p.closed) return;
+  if (micTrack) await p.lanes.audio.sender.replaceTrack(micTrack).catch(() => {});
+  if (camTrack) await p.lanes.camera.sender.replaceTrack(camTrack).catch(() => {});
+  if (screenTrack) await p.lanes.screen.sender.replaceTrack(screenTrack).catch(() => {});
   renderControls();
 }
 
@@ -1139,17 +1441,31 @@ function desc(d) {
   return { type: d.type, sdp: d.sdp };
 }
 
-async function makeOffer(iceRestart) {
-  if (!pc || torndown) return;
-  const offer = await pc.createOffer(iceRestart ? { iceRestart: true } : {});
-  await pc.setLocalDescription(offer);
-  Call.signal('offer', desc(pc.localDescription));
+async function makeOffer(p, iceRestart) {
+  if (!p.pc || p.closed || torndown) return;
+  const offer = await p.pc.createOffer(iceRestart ? { iceRestart: true } : {});
+  await p.pc.setLocalDescription(offer);
+  signal(p, 'offer', desc(p.pc.localDescription));
 }
 
-function startPeer() {
-  peerStarted = true;
+// The call is live: open my microphone (and camera, for a video call) once,
+// and in a call between two people make the one connection. A room call's
+// connections come and go with who is in it (reconcilePeers).
+function startPeers() {
+  started = true;
+  if (view.video) camWanted = true;
+  mediaReady = (async () => {
+    await getMic();
+    if (view && view.video && !torndown) await setCamera(true);
+  })().catch((err) => console.error('media failed', err));
+  if (!isGroup()) {
+    startPeer(makePeer({ id: (view.other && view.other.identityId) || 'peer', name: view.other && view.other.name, session: 0, role: view.role }));
+  }
+}
+
+function startPeer(p) {
   const dev = view.dev || {};
-  pc = new RTCPeerConnection({
+  p.pc = new RTCPeerConnection({
     iceServers: Array.isArray(view.iceServers) ? view.iceServers : [],
     bundlePolicy: 'max-bundle',
     // Developers only (the smoke test): every call through the relay.
@@ -1157,101 +1473,202 @@ function startPeer() {
   });
   // Negotiated on both sides with the same id, so neither waits for the other
   // to announce it.
-  dc = pc.createDataChannel('ctl', { negotiated: true, id: 0 });
-  wireDataChannel();
-  pc.addEventListener('icecandidate', (event) => {
-    if (event.candidate) Call.signal('candidate', event.candidate.toJSON());
+  p.dc = p.pc.createDataChannel('ctl', { negotiated: true, id: 0 });
+  wireDataChannel(p);
+  p.pc.addEventListener('icecandidate', (event) => {
+    if (event.candidate && !p.closed) signal(p, 'candidate', event.candidate.toJSON());
   });
-  pc.addEventListener('iceconnectionstatechange', onIceState);
-  timers.connect = setTimeout(() => {
-    if (!connectedOnce && !torndown) Call.failed();
+  p.pc.addEventListener('iceconnectionstatechange', () => onIceState(p));
+  p.timers.connect = setTimeout(() => {
+    if (!p.connectedOnce && !p.closed && !torndown) neverConnected(p);
   }, giveUpMs(R.CONNECT_TIMEOUT_MS));
 
-  if (view.video) camWanted = true;
-  if (view.role === 'caller') {
-    lanes = {
-      audio: pc.addTransceiver('audio', { direction: 'sendrecv' }),
-      camera: pc.addTransceiver('video', { direction: 'sendrecv' }),
-      screen: pc.addTransceiver('video', { direction: 'sendrecv' }),
+  if (p.role === 'caller') {
+    p.lanes = {
+      audio: p.pc.addTransceiver('audio', { direction: 'sendrecv' }),
+      camera: p.pc.addTransceiver('video', { direction: 'sendrecv' }),
+      screen: p.pc.addTransceiver('video', { direction: 'sendrecv' }),
       // Reserved for sharing computer sound (not built): made now, in this
       // place, so a later Launcher can use it without changing the call's
       // shape. Left empty.
-      sound: pc.addTransceiver('audio', { direction: 'sendrecv' })
+      sound: p.pc.addTransceiver('audio', { direction: 'sendrecv' })
     };
-    preferRed(lanes.audio);
-    attachRemote();
+    preferRed(p.lanes.audio);
+    attachRemote(p);
     renderControls();
-    signalChain = signalChain.then(async () => {
-      await getMic();
-      if (view && view.video) await setCamera(true);
-      await makeOffer(false);
-    }).catch((err) => console.error('offer failed', err));
-  } else {
-    // The callee's lanes come with the caller's offer.
-    getMic();
-    if (view.video) setCamera(true);
+    p.chain = p.chain
+      .then(async () => {
+        await mediaReady;
+        await applyLocalTracks(p);
+        await makeOffer(p, false);
+      })
+      .catch((err) => console.error('offer failed', err));
   }
+  // A callee's lanes come with the caller's offer.
+  setUpRate();
+  renderStage();
+}
+
+// Did not connect within 30 seconds. Between two people that is the call
+// failing. In a room call it is one person out of several: say so on their
+// tile and keep trying.
+function neverConnected(p) {
+  if (!isGroup()) {
+    Call.failed();
+    return;
+  }
+  p.failed = true;
+  setUpRate();
+  renderStage();
+  if (!p.timers.ask) p.timers.ask = setInterval(() => (p.chain = p.chain.then(() => restart(p))), 8000);
+}
+
+function closePeer(p) {
+  if (p.closed) return;
+  p.closed = true;
+  for (const key of Object.keys(p.timers)) {
+    clearTimeout(p.timers[key]);
+    clearInterval(p.timers[key]);
+  }
+  if (p.pc) {
+    try {
+      p.pc.close();
+    } catch {
+      // closed
+    }
+  }
+  if (p.tile) p.tile.root.remove();
+  if (peers.get(p.id) === p) peers.delete(p.id);
+  remoteTracks.delete(p.id);
+  if (p.reconnecting) setReconnecting(p, false);
+  setUpRate();
+  if (!torndown) {
+    renderStage();
+    renderControls();
+    tuneSenders();
+  }
+}
+
+// A room call: make a connection to everyone who is in it now, and drop the
+// ones to people who have left or have joined again (a new session).
+function reconcilePeers() {
+  const want = new Map(((view && view.peers) || []).map((x) => [x.identityId, x]));
+  for (const p of [...peers.values()]) {
+    const w = want.get(p.id);
+    if (!w || w.session > p.session) closePeer(p);
+  }
+  for (const w of want.values()) {
+    const have = peers.get(w.identityId);
+    if (have) {
+      have.name = w.name || have.name;
+      continue;
+    }
+    if (goneSessions.has(`${w.identityId}:${w.session}`)) continue;
+    startPeer(makePeer({ id: w.identityId, name: w.name, session: w.session, role: w.offer ? 'caller' : 'callee' }));
+  }
+  renderStage();
+}
+
+// Which connection a set-up message is for. In a room call it names who sent
+// it and which of their joins: one from an earlier join is dropped, and an
+// offer from a join this window has not heard of yet makes the connection.
+function peerForSignal(s) {
+  if (!isGroup()) return peers.values().next().value || null;
+  if (!s || typeof s.from !== 'string') return null;
+  const session = Number(s.fromSession) || 0;
+  let p = peers.get(s.from) || null;
+  if (p && session < p.session) return null;
+  if (p && session > p.session) {
+    closePeer(p);
+    p = null;
+  }
+  if (!p) {
+    if (s.kind !== 'offer' || goneSessions.has(`${s.from}:${session}`)) return null;
+    const known = ((view && view.peers) || []).find((x) => x.identityId === s.from);
+    p = makePeer({ id: s.from, name: known ? known.name : 'Someone', session, role: 'callee' });
+    startPeer(p);
+  }
+  return p;
 }
 
 function handleSignals(list) {
   for (const s of Array.isArray(list) ? list : []) {
-    signalChain = signalChain.then(() => handleSignal(s)).catch((err) => console.error('signal failed', s.kind, err));
+    if (torndown || !started) return;
+    const p = peerForSignal(s);
+    if (!p) continue;
+    p.chain = p.chain.then(() => handleSignal(p, s)).catch((err) => console.error('signal failed', s.kind, err));
   }
 }
 
-async function handleSignal(s) {
-  if (!pc || torndown || !s) return;
-  if (s.kind === 'offer' && view.role === 'callee') {
-    await pc.setRemoteDescription(s.payload);
-    if (!lanes) {
-      const t = pc.getTransceivers();
-      lanes = { audio: t[0], camera: t[1], screen: t[2], sound: t[3] || null };
+async function handleSignal(p, s) {
+  if (!p.pc || p.closed || torndown || !s) return;
+  if (s.kind === 'offer' && p.role === 'callee') {
+    await p.pc.setRemoteDescription(s.payload);
+    if (!p.lanes) {
+      const t = p.pc.getTransceivers();
+      p.lanes = { audio: t[0], camera: t[1], screen: t[2], sound: t[3] || null };
       for (const x of t.slice(0, 4)) x.direction = 'sendrecv';
       // RED on the callee's side too: after the offer, before the answer.
-      preferRed(lanes.audio);
-      attachRemote();
-      await applyLocalTracks();
+      preferRed(p.lanes.audio);
+      attachRemote(p);
+      await applyLocalTracks(p);
     }
-    await flushCandidates();
-    const answer = await pc.createAnswer();
-    await pc.setLocalDescription(answer);
-    Call.signal('answer', desc(pc.localDescription));
-  } else if (s.kind === 'answer' && view.role === 'caller') {
-    if (pc.signalingState !== 'have-local-offer') return;
-    await pc.setRemoteDescription(s.payload);
-    await flushCandidates();
+    await flushCandidates(p);
+    const answer = await p.pc.createAnswer();
+    await p.pc.setLocalDescription(answer);
+    signal(p, 'answer', desc(p.pc.localDescription));
+  } else if (s.kind === 'answer' && p.role === 'caller') {
+    if (p.pc.signalingState !== 'have-local-offer') return;
+    await p.pc.setRemoteDescription(s.payload);
+    await flushCandidates(p);
   } else if (s.kind === 'candidate') {
     if (!s.payload) return;
-    if (!pc.remoteDescription) pendingCandidates.push(s.payload);
-    else await pc.addIceCandidate(s.payload).catch(() => {});
-  } else if (s.kind === 'restart' && view.role === 'caller') {
+    if (!p.pc.remoteDescription) p.pendingCandidates.push(s.payload);
+    else await p.pc.addIceCandidate(s.payload).catch(() => {});
+  } else if (s.kind === 'restart' && p.role === 'caller') {
     recon.restartsFromRequest += 1;
-    await restart();
+    await restart(p);
   }
 }
 
-async function flushCandidates() {
-  const list = pendingCandidates;
-  pendingCandidates = [];
-  for (const c of list) await pc.addIceCandidate(c).catch(() => {});
+async function flushCandidates(p) {
+  const list = p.pendingCandidates;
+  p.pendingCandidates = [];
+  for (const c of list) await p.pc.addIceCandidate(c).catch(() => {});
 }
 
-async function readRoute() {
-  if (!pc) return null;
+async function readRoute(p) {
+  if (!p.pc) return null;
   try {
-    const report = await pc.getStats();
+    const report = await p.pc.getStats();
     return R.routeFromStats([...report.values()]);
   } catch {
     return null;
   }
 }
 
-function showReconnecting(on) {
-  const was = !$('reconnecting').hidden;
-  $('reconnecting').hidden = !on;
+// "Reconnecting…": the tag in a call between two people, the tile's words in
+// a room call. Main polls at the set-up rate while any connection is down.
+let fastPolling = false;
+function setReconnecting(p, on) {
+  p.reconnecting = on;
   if (on) recon.reconnectingShown = true;
-  // Main polls at the set-up rate while this shows.
-  if (was !== on) Call.stats({ reconnecting: on });
+  const any = [...peers.values()].some((x) => x.reconnecting && !x.closed);
+  $('reconnecting').hidden = !(any && !isGroup());
+  setUpRate();
+  if (isGroup() && !torndown) renderStage();
+}
+
+// Main polls at the set-up rate while set-up messages are flying: a
+// connection that dropped, or (in a room call) one still being made to
+// someone who has just joined.
+function setUpRate() {
+  const fast = [...peers.values()].some(
+    (x) => !x.closed && (x.reconnecting || (isGroup() && !x.connectedOnce && !x.failed))
+  );
+  if (fast === fastPolling) return;
+  fastPolling = fast;
+  Call.stats({ reconnecting: fast });
 }
 
 // The 30 s give-up, shortened only by the developers' smoke test.
@@ -1262,83 +1679,94 @@ function giveUpMs(normal) {
 
 // The caller restarts on its own when the connection drops — except in the
 // smoke test's variant that proves the callee's "restart" request instead.
-function selfRestart() {
+function selfRestart(p) {
   const dev = (view && view.dev) || {};
-  return !(view && view.role === 'caller' && dev.noSelfRestart);
+  return !(p.role === 'caller' && dev.noSelfRestart);
 }
 
 // Try a fresh set of network routes: the caller makes a new offer, the
 // callee asks the caller for one.
-async function restart() {
-  if (!pc || torndown) return;
+async function restart(p) {
+  if (!p.pc || p.closed || torndown) return;
   const now = Date.now();
-  if (now - lastRestartAt < 3000) return;
-  lastRestartAt = now;
-  if (view.role === 'caller') {
+  if (now - p.lastRestartAt < 3000) return;
+  p.lastRestartAt = now;
+  if (p.role === 'caller') {
     recon.iceRestartOffers += 1;
-    await makeOffer(true).catch((err) => console.error('restart offer failed', err));
+    await makeOffer(p, true).catch((err) => console.error('restart offer failed', err));
   } else if (!(view.dev && view.dev.noRestartRequest)) {
     recon.restartRequestsSent += 1;
-    Call.signal('restart', {});
+    signal(p, 'restart', {});
   }
 }
 
-function startRecovering() {
-  showReconnecting(true);
-  if (!timers.recover) {
-    timers.recover = setTimeout(() => {
+function startRecovering(p) {
+  setReconnecting(p, true);
+  // Between two people, 30 seconds without getting back is the end of the
+  // call. In a room call the server decides who is still in it.
+  if (!p.timers.recover && !isGroup()) {
+    p.timers.recover = setTimeout(() => {
       if (!torndown) Call.failed();
     }, giveUpMs(R.RECOVER_TIMEOUT_MS));
   }
   // The callee keeps asking until it is back.
-  if (view.role === 'callee' && !timers.ask) {
-    timers.ask = setInterval(() => signalChain.then(restart), 5000);
+  if (p.role === 'callee' && !p.timers.ask) {
+    p.timers.ask = setInterval(() => (p.chain = p.chain.then(() => restart(p))), 5000);
   }
 }
 
-function recovered() {
-  clearTimeout(timers.disconnect);
-  timers.disconnect = null;
-  clearTimeout(timers.recover);
-  timers.recover = null;
-  clearInterval(timers.ask);
-  timers.ask = null;
-  showReconnecting(false);
+function recovered(p) {
+  clearTimeout(p.timers.disconnect);
+  p.timers.disconnect = null;
+  clearTimeout(p.timers.recover);
+  p.timers.recover = null;
+  clearInterval(p.timers.ask);
+  p.timers.ask = null;
+  p.failed = false;
+  setReconnecting(p, false);
 }
 
-async function onIceState() {
-  if (!pc || torndown) return;
-  const s = pc.iceConnectionState;
+async function onIceState(p) {
+  if (!p.pc || p.closed || torndown) return;
+  const s = p.pc.iceConnectionState;
   if (s === 'connected' || s === 'completed') {
     // reconnects: how many times the call dropped and came back (on either
     // side's initiative), which is what the end record counts.
-    if (connectedOnce && (timers.recover || !$('reconnecting').hidden)) {
+    if (p.connectedOnce && (p.timers.recover || p.reconnecting)) {
       recon.recoveries += 1;
+      p.reconnects += 1;
       reconnects += 1;
     }
-    recovered();
-    route = (await readRoute()) || route || 'direct';
-    if (!connectedOnce) {
-      connectedOnce = true;
-      clearTimeout(timers.connect);
-      Call.connected({ route });
-      sendState();
-      setTimeout(prefetchSources, 1500);
+    recovered(p);
+    p.route = (await readRoute(p)) || p.route || 'direct';
+    if (p.closed || torndown) return;
+    if (!route || p === peers.values().next().value) route = p.route;
+    if (!p.connectedOnce) {
+      p.connectedOnce = true;
+      clearTimeout(p.timers.connect);
+      if (!connectedOnce) {
+        // The first connection of the call.
+        connectedOnce = true;
+        Call.connected({ route });
+        setTimeout(prefetchSources, 1500);
+        timers.stats = setInterval(sampleQuality, R.SAMPLE_MS);
+        timers.level = setInterval(sampleLevel, 100);
+      }
+      sendState(p);
       tuneSenders();
-      timers.stats = setInterval(sampleQuality, R.SAMPLE_MS);
-      timers.level = setInterval(sampleLevel, 100);
+      setUpRate();
     } else {
       Call.stats({ route, reconnects });
     }
     renderStage();
   } else if (s === 'disconnected') {
-    if (!connectedOnce) return;
-    startRecovering();
-    clearTimeout(timers.disconnect);
-    if (selfRestart()) timers.disconnect = setTimeout(() => signalChain.then(restart), R.DISCONNECT_GRACE_MS);
+    if (!p.connectedOnce) return;
+    startRecovering(p);
+    clearTimeout(p.timers.disconnect);
+    if (selfRestart(p)) p.timers.disconnect = setTimeout(() => (p.chain = p.chain.then(() => restart(p))), R.DISCONNECT_GRACE_MS);
   } else if (s === 'failed') {
-    if (connectedOnce) startRecovering();
-    if (selfRestart()) signalChain = signalChain.then(restart);
+    if (p.connectedOnce) startRecovering(p);
+    if (selfRestart(p)) p.chain = p.chain.then(() => restart(p));
   }
 }
 
@@ -1352,23 +1780,17 @@ function teardown() {
   }
   talking = false;
   $('level').style.width = '0';
-  showReconnecting(false);
+  for (const p of [...peers.values()]) closePeer(p);
+  $('reconnecting').hidden = true;
   $('picker').hidden = true;
   stopChecks();
   $('settings').hidden = true;
   for (const t of [micTrack, camTrack, screenTrack]) if (t) t.stop();
   micTrack = camTrack = screenTrack = null;
   camOn = sharing = false;
-  remote = { mute: false, cam: false, share: false, deaf: false };
-  silenced = false;
   $('remote-audio').muted = false;
-  if (pc) {
-    try {
-      pc.close();
-    } catch {
-      // closed
-    }
-  }
+  $('grid').hidden = true;
+  $('ringing').hidden = true;
   for (const id of ['remote-audio', 'remote-cam', 'remote-cam-small', 'remote-screen', 'local-cam']) $(id).srcObject = null;
 }
 
@@ -1396,14 +1818,29 @@ $('test-done').addEventListener('click', () => Call.close());
 $('close').addEventListener('click', () => Call.close());
 $('open-chat').addEventListener('click', () => Call.openChat());
 $('mute').addEventListener('click', () => setMuted(!muted));
-$('silence').addEventListener('click', () => setSilenced(!silenced));
+$('silence').addEventListener('click', () => {
+  const p = mainPeer();
+  if (p) setSilenced(!p.silenced, p);
+});
 $('camera').addEventListener('click', () => {
   // The person's own choice ends an automatic pause.
   if (autoPausedCam && !camOn) showNote('');
   autoPausedCam = false;
   setCamera(!camOn);
 });
-$('share').addEventListener('click', () => (sharing ? stopShare() : openPicker()));
+$('share').addEventListener('click', () => {
+  if (sharing) {
+    stopShare();
+    return;
+  }
+  // One screen at a time in a room call.
+  const other = isGroup() ? [...peers.values()].find((p) => p.remote.share) : null;
+  if (other) {
+    showNote(`${R.firstName(other.name)} is sharing their screen. Ask them to stop first.`);
+    return;
+  }
+  openPicker();
+});
 $('settings-btn').addEventListener('click', () => ($('settings').hidden ? openSettings() : closeSettings()));
 $('picker-close').addEventListener('click', () => ($('picker').hidden = true));
 $('settings-close').addEventListener('click', closeSettings);
@@ -1422,14 +1859,15 @@ function setMuted(on) {
   sendState();
 }
 
-// Their sound off or on, on this computer only. Nothing changes in what is
-// sent either way; they are told, so a quiet line is not a mystery.
-function setSilenced(on) {
-  silenced = on;
-  $('remote-audio').muted = silenced;
+// One person's sound off or on, on this computer only. Nothing changes in
+// what is sent either way; they are told, so a quiet line is not a mystery.
+function setSilenced(on, p = mainPeer()) {
+  if (!p || p.closed) return;
+  p.silenced = on;
+  if (p.audioEl) p.audioEl.muted = on;
   renderControls();
   renderStage();
-  sendState();
+  sendState(p);
 }
 
 // ── From the main process ──────────────────────────────────────────────────
@@ -1463,7 +1901,7 @@ Call.onCommand(async (command) => {
       setMuted(command.on === true);
       break;
     case 'silence':
-      setSilenced(command.on === true);
+      setSilenced(command.on === true, command.id ? peers.get(command.id) : mainPeer());
       break;
     case 'picker':
       if (command.open) await openPicker();
@@ -1476,6 +1914,9 @@ Call.onCommand(async (command) => {
       if (first) await shareSource(first.id);
       break;
     }
+    case 'stop-share':
+      await stopShare();
+      break;
     case 'settings':
       if (command.open) await openSettings();
       else {
@@ -1549,8 +1990,41 @@ async function outbound(sender) {
   return null;
 }
 
+async function peerReport(p) {
+  const a = p.lanes ? await inbound(p.lanes.audio.receiver) : null;
+  const c = p.lanes ? await inbound(p.lanes.camera.receiver) : null;
+  const sc = p.lanes ? await inbound(p.lanes.screen.receiver) : null;
+  return {
+    id: p.id,
+    session: p.session,
+    role: p.role,
+    connected: p.connectedOnce,
+    failed: p.failed,
+    route: p.route,
+    iceState: p.pc ? p.pc.iceConnectionState : null,
+    remote: { ...p.remote },
+    silenced: p.silenced,
+    audioMuted: Boolean(p.audioEl && p.audioEl.muted),
+    audioBytes: a ? a.bytesReceived || 0 : 0,
+    cameraFrames: c ? c.framesDecoded || 0 : 0,
+    screenFrames: sc ? sc.framesDecoded || 0 : 0,
+    voiceLine: p.tile ? p.tile.meter.style.width : '',
+    tileWords: p.tile ? p.tile.status.textContent : '',
+    tileCam: Boolean(p.tile && !p.tile.cam.hidden)
+  };
+}
+
 async function autotestReport() {
+  const main = mainPeer();
+  const pc = main ? main.pc : null;
+  const lanes = main ? main.lanes : null;
+  const remote = main ? main.remote : NO_REMOTE;
+  const silenced = Boolean(main && main.silenced);
   const out = {
+    group: isGroup(),
+    peers: await Promise.all([...peers.values()].map(peerReport)),
+    grid: { shown: !$('grid').hidden, n: $('grid').dataset.n || '0', inStrip: $('grid').parentNode === $('strip') },
+    screenShown: !$('remote-screen').hidden,
     connected: connectedOnce,
     route,
     reconnects,
@@ -1564,11 +2038,11 @@ async function autotestReport() {
     recon: { ...recon },
     lanes: pc ? pc.getTransceivers().length : 0,
     soundLane: Boolean(lanes && lanes.sound && lanes.sound.mid !== null),
-    remoteProto,
+    remoteProto: main ? main.remoteProto : null,
     red,
     redInAnswer: Boolean(pc && pc.currentRemoteDescription && pc.currentLocalDescription && /a=rtpmap:\d+ red\/48000/i.test((view.role === 'caller' ? pc.currentRemoteDescription : pc.currentLocalDescription).sdp)),
     watching,
-    theyWatch: { ...theyWatch },
+    theyWatch: { ...(main ? main.theyWatch : { cam: true, screen: true }) },
     cameraSenderActive: lanes ? (lanes.camera.sender.getParameters().encodings[0] || {}).active !== false : null,
     screenSenderActive: lanes ? (lanes.screen.sender.getParameters().encodings[0] || {}).active !== false : null,
     screenCapture: screenTrack ? { width: screenTrack.getSettings().width, height: screenTrack.getSettings().height, frameRate: screenTrack.getSettings().frameRate } : null,

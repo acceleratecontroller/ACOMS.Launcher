@@ -198,8 +198,12 @@
     const Kind = info.video ? 'Video call' : 'Voice call';
     switch (info.outcome) {
       case 'hangup':
-      case 'lost': // a lost call reads like a hangup (as Controller writes it)
-        return `${Kind}, ${durationWords(info.durationS)}`;
+      case 'lost': {
+        // A lost call reads like a hangup (as Controller writes it). A room
+        // call also says who was in it.
+        const who = info.room ? peopleWords(info.people) : '';
+        return `${Kind}, ${durationWords(info.durationS)}${who ? ` · ${who}` : ''}`;
+      }
       case 'declined':
         return 'Call declined';
       case 'cancelled':
@@ -263,6 +267,107 @@
     return Boolean(me && me.callsEnabled === true);
   }
 
+  // ── Room calls (2026-12-09) ──────────────────────────────────────────────
+  // A call in a room, up to five people. The server's room call carries
+  // members: [{ identityId, name, state, session, device, joinedAt }], state
+  // one of ringing | joined | left | declined | missed. Each Launcher in the
+  // call connects straight to each of the others.
+
+  const ROOM_CALLS_FROM = '1.0.60';
+
+  function roomMember(call, identityId) {
+    const list = call && Array.isArray(call.members) ? call.members : [];
+    return list.find((m) => m && m.identityId === identityId) || null;
+  }
+
+  // Of two people in a room call, the one who joined later makes the offer
+  // (they know everyone who is there the moment they join). The same answer
+  // on both sides: by when each joined, then by id.
+  function offersTo(me, other) {
+    if (!me || !other) return false;
+    const a = String(me.joinedAt || '');
+    const b = String(other.joinedAt || '');
+    if (a !== b) return a > b;
+    return String(me.identityId) > String(other.identityId);
+  }
+
+  // Everyone else who is in the call now, with whether I make the offer.
+  function roomPeers(call, meId) {
+    const me = roomMember(call, meId);
+    if (!me || me.state !== 'joined') return [];
+    return call.members
+      .filter((m) => m && m.state === 'joined' && m.identityId !== meId)
+      .map((m) => ({ identityId: m.identityId, name: m.name || 'Someone', session: m.session, offer: offersTo(me, m) }));
+  }
+
+  // People it is still ringing for (first names), for "Calling JD, Sam…".
+  function roomRinging(call, meId) {
+    const list = call && Array.isArray(call.members) ? call.members : [];
+    return list.filter((m) => m && m.state === 'ringing' && m.identityId !== meId).map((m) => firstName(m.name));
+  }
+
+  // Where a room call stands for THIS Launcher:
+  //   'ended'      the call is over
+  //   'ringing'    it is ringing for me
+  //   'in'         I am in it on this device
+  //   'elsewhere'  I am in it on another of my computers
+  //   'out'        it is live and I am not in it (left, declined, missed, or
+  //                added to the room later)
+  function roomLocalState(call, meId, deviceId) {
+    if (!call || call.status !== 'live') return 'ended';
+    const me = roomMember(call, meId);
+    if (!me) return 'out';
+    if (me.state === 'ringing') return 'ringing';
+    if (me.state === 'joined') return me.device === deviceId ? 'in' : 'elsewhere';
+    return 'out';
+  }
+
+  // Of the live room calls sync sent, the one to ring for: the oldest that is
+  // ringing for me and that this Launcher has not already dealt with.
+  function roomRingToShow(roomCalls, meId, handled) {
+    const seen = handled || new Set();
+    const list = (Array.isArray(roomCalls) ? roomCalls : []).filter((c) => {
+      if (!c || typeof c.id !== 'string' || c.status !== 'live' || seen.has(c.id)) return false;
+      const me = roomMember(c, meId);
+      return Boolean(me && me.state === 'ringing');
+    });
+    list.sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+    return list[0] || null;
+  }
+
+  // The call buttons in a room's header.
+  //   live: the room's live call from sync (or null), call: calls.summary().
+  // { mode: 'start' | 'join' | 'show' | 'off', enabled, reason, count }
+  function roomButtons(conversationId, live, meId, call) {
+    const inCall = Boolean(call && call.state && call.state !== 'idle' && call.state !== 'ended');
+    const count = live ? live.members.filter((m) => m && m.state === 'joined').length : 0;
+    if (inCall && call.conversationId === conversationId && call.room) {
+      return { mode: 'show', enabled: true, reason: 'Show the call', count };
+    }
+    if (inCall) return { mode: live ? 'join' : 'start', enabled: false, reason: 'You are already in a call', count };
+    if (live) {
+      const max = Number(live.max) || 5;
+      const me = roomMember(live, meId);
+      const full = count >= max && !(me && me.state === 'joined');
+      return full
+        ? { mode: 'join', enabled: false, reason: `The call is full (${max} people)`, count }
+        : { mode: 'join', enabled: true, reason: '', count };
+    }
+    return { mode: 'start', enabled: true, reason: '', count: 0 };
+  }
+
+  // Room calls need the server to have them and to say I may use them.
+  function roomCallsOn(me) {
+    return callsOn(me) && me.roomCalls === true;
+  }
+
+  // Who was in a room call, for its line: "Dion, JD and Sam".
+  function peopleWords(names) {
+    const list = (Array.isArray(names) ? names : []).map((n) => firstName(n)).filter(Boolean);
+    if (list.length <= 1) return list[0] || '';
+    return `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`;
+  }
+
   // ── Signals ──────────────────────────────────────────────────────────────
 
   function utf8Bytes(text) {
@@ -275,7 +380,12 @@
     const ok = (Array.isArray(queue) ? queue : [])
       .filter((s) => s && ['offer', 'answer', 'candidate', 'restart'].includes(s.kind))
       // The server refuses a missing payload; null is fine.
-      .map((s) => ({ kind: s.kind, payload: s.payload === undefined ? null : s.payload }))
+      // In a room call each one also says who it is for (to, toSession).
+      .map((s) => ({
+        ...(typeof s.to === 'string' ? { to: s.to, toSession: Number(s.toSession) || 0 } : {}),
+        kind: s.kind,
+        payload: s.payload === undefined ? null : s.payload
+      }))
       .filter((s) => {
         try {
           return utf8Bytes(JSON.stringify(s.payload)) <= SIGNAL_MAX_BYTES;
@@ -579,6 +689,16 @@
     callLineText,
     callButtons,
     callsOn,
+    ROOM_CALLS_FROM,
+    roomMember,
+    offersTo,
+    roomPeers,
+    roomRinging,
+    roomLocalState,
+    roomRingToShow,
+    roomButtons,
+    roomCallsOn,
+    peopleWords,
     batchSignals,
     routeFromStats,
     endStats,

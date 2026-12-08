@@ -1692,6 +1692,15 @@ a.job:hover {
 .thread__call--live:hover:not(:disabled) {
   background: #16a34a;
 }
+/* A room with a call going: one wider button, "Join call (2)". */
+.thread__call--join {
+  width: auto;
+  gap: 6px;
+  padding: 0 10px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+}
 
 /* A call in the thread: a quiet centred line, not a bubble. */
 .call-line {

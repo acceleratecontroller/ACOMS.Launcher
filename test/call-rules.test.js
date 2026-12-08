@@ -279,3 +279,124 @@ test('Bluetooth hands-free microphones and following the default', () => {
   assert.notStrictEqual(R.defaultKey(a, 'audioinput'), R.defaultKey(b, 'audioinput'));
   assert.strictEqual(R.defaultKey([], 'audioinput'), '');
 });
+
+// ── Room calls (2026-12-09) ────────────────────────────────────────────────
+
+const member = (identityId, state, over = {}) => ({
+  identityId,
+  name: { me: 'Dion Hall', jd: 'James Denison', sam: 'Sam Brown', wz: 'Warrick Zed' }[identityId] || identityId,
+  state,
+  session: state === 'joined' ? 1 : 0,
+  device: state === 'joined' ? `dev-${identityId}` : null,
+  joinedAt: state === 'joined' ? '2026-12-09T01:00:00.000Z' : null,
+  ...over
+});
+const roomCall = (members, over = {}) => ({
+  id: 'rc1',
+  conversationId: 'room1',
+  room: true,
+  video: false,
+  startedBy: { identityId: 'me', name: 'Dion Hall' },
+  status: 'live',
+  createdAt: '2026-12-09T01:00:00.000Z',
+  max: 5,
+  members,
+  ...over
+});
+
+test('room call: where it stands for this Launcher', () => {
+  const c = roomCall([member('me', 'joined'), member('jd', 'ringing'), member('sam', 'left')]);
+  assert.strictEqual(R.roomLocalState(c, 'me', 'dev-me'), 'in');
+  assert.strictEqual(R.roomLocalState(c, 'me', 'dev-other'), 'elsewhere');
+  assert.strictEqual(R.roomLocalState(c, 'jd', 'dev-jd'), 'ringing');
+  assert.strictEqual(R.roomLocalState(c, 'sam', 'dev-sam'), 'out');
+  // Added to the room after the call began: no member entry yet.
+  assert.strictEqual(R.roomLocalState(c, 'wz', 'dev-wz'), 'out');
+  assert.strictEqual(R.roomLocalState({ ...c, status: 'ended' }, 'me', 'dev-me'), 'ended');
+  assert.strictEqual(R.roomLocalState(null, 'me', 'dev-me'), 'ended');
+});
+
+test('room call: whoever joined later makes the offer, and both sides agree', () => {
+  const early = member('me', 'joined', { joinedAt: '2026-12-09T01:00:00.000Z' });
+  const late = member('jd', 'joined', { joinedAt: '2026-12-09T01:00:05.000Z' });
+  assert.strictEqual(R.offersTo(late, early), true);
+  assert.strictEqual(R.offersTo(early, late), false);
+  // The same moment: by id, still exactly one of the two.
+  const a = member('aa', 'joined');
+  const b = member('bb', 'joined');
+  assert.strictEqual(R.offersTo(a, b), false);
+  assert.strictEqual(R.offersTo(b, a), true);
+});
+
+test('room call: my connections are everyone else who is in it now', () => {
+  const c = roomCall([
+    member('me', 'joined', { joinedAt: '2026-12-09T01:00:03.000Z' }),
+    member('jd', 'joined', { joinedAt: '2026-12-09T01:00:00.000Z' }),
+    member('sam', 'joined', { joinedAt: '2026-12-09T01:00:09.000Z', session: 2 }),
+    member('wz', 'ringing')
+  ]);
+  assert.deepStrictEqual(R.roomPeers(c, 'me'), [
+    { identityId: 'jd', name: 'James Denison', session: 1, offer: true },
+    { identityId: 'sam', name: 'Sam Brown', session: 2, offer: false }
+  ]);
+  assert.deepStrictEqual(R.roomRinging(c, 'me'), ['Warrick']);
+  // Not in it myself: no connections.
+  assert.deepStrictEqual(R.roomPeers(c, 'wz'), []);
+});
+
+test('room call: the ring to show is one ringing for me that I have not dealt with', () => {
+  const forMe = roomCall([member('jd', 'joined'), member('me', 'ringing')], { id: 'a' });
+  const declined = roomCall([member('jd', 'joined'), member('me', 'declined')], { id: 'b' });
+  const mine = roomCall([member('me', 'joined'), member('jd', 'ringing')], { id: 'c' });
+  assert.strictEqual(R.roomRingToShow([declined, mine, forMe], 'me', new Set()).id, 'a');
+  assert.strictEqual(R.roomRingToShow([forMe], 'me', new Set(['a'])), null);
+  assert.strictEqual(R.roomRingToShow(undefined, 'me', new Set()), null);
+});
+
+test('room call: the buttons in the room header', () => {
+  const idle = { state: 'idle' };
+  assert.deepStrictEqual(R.roomButtons('room1', null, 'me', idle), { mode: 'start', enabled: true, reason: '', count: 0 });
+  const live = roomCall([member('jd', 'joined'), member('sam', 'joined'), member('me', 'missed')]);
+  assert.deepStrictEqual(R.roomButtons('room1', live, 'me', idle), { mode: 'join', enabled: true, reason: '', count: 2 });
+  // In it on this Launcher: the button shows the call.
+  const inIt = { state: 'active', conversationId: 'room1', room: true };
+  assert.strictEqual(R.roomButtons('room1', live, 'me', inIt).mode, 'show');
+  // In another call: nothing can be started or joined.
+  const elsewhere = { state: 'active', conversationId: 'dm1', withId: 'jd' };
+  assert.strictEqual(R.roomButtons('room1', live, 'me', elsewhere).enabled, false);
+  assert.strictEqual(R.roomButtons('room1', null, 'me', elsewhere).enabled, false);
+  // Five in it already.
+  const full = roomCall(['a', 'b', 'c', 'd', 'e'].map((id) => member(id, 'joined')));
+  const b = R.roomButtons('room1', full, 'me', idle);
+  assert.strictEqual(b.enabled, false);
+  assert.match(b.reason, /full \(5 people\)/);
+});
+
+test('room calls need the server to say so', () => {
+  assert.strictEqual(R.roomCallsOn({ callsEnabled: true, roomCalls: true }), true);
+  assert.strictEqual(R.roomCallsOn({ callsEnabled: true }), false);
+  assert.strictEqual(R.roomCallsOn({ roomCalls: true }), false);
+  assert.strictEqual(R.roomCallsOn(null), false);
+});
+
+test('room call: its line says who was in it, and has no missed-call words for a call that ran', () => {
+  const line = (call) => ({ kind: 'call', senderId: 'jd', body: 'x', payload: { call } });
+  const ran = line({ id: 'rc1', video: false, outcome: 'hangup', durationS: 125, room: true, people: ['Dion Hall', 'James Denison', 'Sam Brown'] });
+  assert.strictEqual(R.callLineText(ran, 'me'), 'Voice call, 2 min · Dion, James and Sam');
+  assert.strictEqual(R.isMissedFor(ran, 'me'), false);
+  const missed = line({ id: 'rc2', video: true, outcome: 'missed', durationS: 0, room: true, people: ['James Denison'] });
+  assert.strictEqual(R.callLineText(missed, 'me'), 'Missed video call');
+  assert.strictEqual(R.peopleWords(['Dion Hall']), 'Dion');
+  assert.strictEqual(R.peopleWords([]), '');
+});
+
+test('signals in a room call keep who they are for', () => {
+  const [batch] = R.batchSignals([
+    { to: 'jd', toSession: 2, kind: 'offer', payload: { sdp: 'x' } },
+    { kind: 'candidate', payload: null }
+  ]);
+  assert.deepStrictEqual(batch, [
+    { to: 'jd', toSession: 2, kind: 'offer', payload: { sdp: 'x' } },
+    { kind: 'candidate', payload: null }
+  ]);
+});
