@@ -191,7 +191,7 @@ class CallBook {
 
     this.sweep();
     const out = {
-      me: { identityId: me.identityId, name: me.name, canManageRooms: false, callsEnabled: true },
+      me: { identityId: me.identityId, name: me.name, canManageRooms: false, callsEnabled: !process.env.FAKE_CALLS_OFF },
       // Only people who have opened chat.
       people: this.people
         .filter((p) => p.identityId !== meId && p.lastSyncAt)
