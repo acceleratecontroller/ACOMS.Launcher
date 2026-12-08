@@ -70,45 +70,66 @@ svg {
   inset: 0;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 24px;
-  text-align: center;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: 14px;
+  padding: 24px 44px 40px;
+  text-align: left;
 }
 
-.who__circle {
+.who__level {
   display: flex;
   align-items: center;
-  justify-content: center;
-  width: 112px;
-  height: 112px;
-  margin-bottom: 10px;
-  border-radius: 50%;
-  background: var(--card-hover);
-  color: var(--text);
-  font-size: 40px;
-  font-weight: 600;
-  letter-spacing: 1px;
+  gap: 10px;
+  min-height: 20px;
 }
 
-body[data-screen='incoming-ringing'] .who__circle,
-body[data-screen='outgoing-ringing'] .who__circle {
-  animation: pulse 1.6s ease-out infinite;
+/* Their voice: the blue part grows as they talk. */
+.who__meter {
+  width: 228px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--card);
+  overflow: hidden;
+}
+.who__meter i {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--accent);
+  transition: width 120ms linear;
+}
+
+body[data-screen='incoming-ringing'] .who__meter i,
+body[data-screen='outgoing-ringing'] .who__meter i {
+  width: 40% !important;
+  animation: pulse 1.6s ease-in-out infinite;
 }
 
 @keyframes pulse {
   0% {
-    box-shadow: 0 0 0 0 rgba(59, 130, 246, 0.55);
+    transform: translateX(-100%);
   }
   100% {
-    box-shadow: 0 0 0 26px rgba(59, 130, 246, 0);
+    transform: translateX(250%);
   }
 }
 
 .who__name {
-  font-size: 22px;
-  font-weight: 600;
+  max-width: 100%;
+  font-size: clamp(44px, 11vw, 92px);
+  font-weight: 700;
+  line-height: 0.98;
+  letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
+}
+.who__name span {
+  display: block;
+}
+#name-rest {
+  color: var(--muted);
+  font-weight: 300;
 }
 
 .who__words {
@@ -134,7 +155,7 @@ body[data-screen='ended'] .who__words {
   padding: 0;
   gap: 0;
 }
-.stage--video .who__circle,
+.stage--video .who__level,
 .stage--video .who__detail {
   display: none;
 }
@@ -143,9 +164,16 @@ body[data-screen='ended'] .who__words {
   border-radius: 6px;
   background: rgba(0, 0, 0, 0.55);
   font-size: 14px;
+  font-weight: 600;
+  line-height: 1.5;
+  letter-spacing: 0;
 }
-.stage--video .who__words {
-  display: none;
+.stage--video .who__name span {
+  display: inline;
+}
+.stage--video #name-rest {
+  color: var(--text);
+  font-weight: 600;
 }
 
 .topbar {
