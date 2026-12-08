@@ -11,7 +11,8 @@ contextBridge.exposeInMainWorld('acomsCall', {
   onState: (callback) => {
     ipcRenderer.on('call:state', (_event, state) => callback(state));
   },
-  // [{ kind, payload }] from the other Launcher, in order.
+  // [{ kind, payload }] from the other Launcher, in order. In a room call each
+  // also carries from and fromSession (who sent it).
   onSignals: (callback) => {
     ipcRenderer.on('call:signals', (_event, signals) => callback(signals));
   },
@@ -28,7 +29,9 @@ contextBridge.exposeInMainWorld('acomsCall', {
   close: () => ipcRenderer.send('call:close'),
   openChat: () => ipcRenderer.send('call:open-chat'),
 
-  signal: (kind, payload) => ipcRenderer.send('call:signal', kind, payload),
+  // to: { id, session } in a room call (who the message is for); nothing in a
+  // call with one person.
+  signal: (kind, payload, to) => ipcRenderer.send('call:signal', kind, payload, to || null),
   connected: (info) => ipcRenderer.send('call:connected', info),
   stats: (info) => ipcRenderer.send('call:stats', info),
 

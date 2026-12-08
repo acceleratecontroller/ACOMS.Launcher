@@ -207,6 +207,19 @@ nothing covers what they share. **Hide** on your own picture takes it away
 (they still see you); **Show my preview** brings it back. Computer sound is
 not shared.
 
+**Calls in a room** (1.0.60): the same two buttons at the top of a room start a
+call that rings everyone in the room. Up to 5 people can be in it at once.
+While a call is going the room shows a green **Join call** button with how many
+are in it, so anyone in the room can join late, or leave and come back; the
+call ends when the last person leaves, and the room gets one line saying how
+long it ran and who was in it. Each person has their own tile: their camera, or
+their name with a line that grows as they talk. The speaker button on a tile
+turns that one person's sound off on your computer only (for two people sitting
+in the same room); they still hear you and are told. One person shares a screen
+at a time: it takes the big picture and the tiles move beside it. Each computer
+connects straight to each of the others, so a call's picture quality is lowered
+a little once three or more are in it.
+
 **Check microphone and camera** (under your name in chat, and in a call's
 Settings) shows a level bar that moves when you speak, plays a test sound on
 the speaker you pick, and shows your camera, with plain words if one is
@@ -263,7 +276,11 @@ real call routes (its `npm run calls:dev`). It proves a full call (ring, answer,
 camera, screen share, mute, look away, hang up, quality numbers), decline,
 cancel, missed, busy, quitting mid-call and the device check; with a local relay
 (node-turn) it proves relayed calls, "Could not connect" and recovery after the
-relay drops (fake Controller only). It does not prove two computers on
+relay drops (fake Controller only). `CALL_SERVER=controller node
+scripts/call-smoke.js room` runs THREE Launchers in one room call against the
+real routes (the fake has no rooms): all three hear each other, mute, one
+person muted for me only, a screen share seen by both others, one leaving and
+joining again, and the last one out ending it. It does not prove two computers on
 different networks, Cloudflare's relay, macOS permissions, or real headsets and
 cameras.
 

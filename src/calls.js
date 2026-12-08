@@ -56,6 +56,7 @@ const missedShown = new Set(); // calls a "Missed call" card has been raised for
 
 let win = null;
 let winReady = false;
+let winEnded = false; // the window has shown a call's end (its page is finished with)
 let sizeTimer = null;
 let lastSources = new Map();
 let pendingSource = null;
@@ -96,8 +97,17 @@ function isOver(c) {
   return !c || c.state === 'ended' || c.state === 'idle';
 }
 
-function newCall({ role, call = null, other, video, state, words }) {
+// kind 'dm' is a call with one person; 'room' is a call in a room (up to five
+// people, 2026-12-09), where `other` carries the room's name and `room` its
+// conversation.
+function newCall({ kind = 'dm', room = null, role, call = null, other, video, state, words }) {
   return {
+    kind,
+    room,
+    // Counts up when this Launcher joins a room call, so an answer to a poll
+    // sent before the join is not mistaken for news.
+    epoch: 0,
+    sig: '',
     role,
     call,
     other: { identityId: other.identityId, name: other.name || 'Someone' },
@@ -129,8 +139,30 @@ function summary() {
   return {
     state: cur.state,
     withId: cur.other.identityId,
-    conversationId: cur.call ? cur.call.conversationId : null,
+    conversationId: cur.room ? cur.room.conversationId : cur.call ? cur.call.conversationId : null,
+    room: cur.kind === 'room',
     video: cur.video
+  };
+}
+
+// A room call: who else is in it (each with whether this Launcher makes the
+// offer), who it is still ringing for, and the words while waiting alone.
+function roomView(c) {
+  const me = meId();
+  const mine = R.roomMember(c.call, me);
+  const live = c.state === 'connecting' || c.state === 'active';
+  const peers = live && c.call ? R.roomPeers(c.call, me) : [];
+  const ringing = live && c.call ? R.roomRinging(c.call, me) : [];
+  let words = c.words;
+  if (c.state === 'active' && peers.length === 0) {
+    words = ringing.length > 0 ? `Calling ${R.peopleWords(ringing)}…` : 'Waiting for others to join';
+  }
+  return {
+    group: { name: c.room.name, conversationId: c.room.conversationId, max: (c.call && c.call.max) || 5 },
+    me: { identityId: me, session: mine ? mine.session : 0 },
+    peers,
+    ringing,
+    words
   };
 }
 
@@ -154,7 +186,8 @@ function view() {
     devices: store.getCallDevices(),
     platform: process.platform,
     autotest: devHooks ? devHooks.role : null,
-    dev: devOptions()
+    dev: devOptions(),
+    ...(cur.kind === 'room' ? roomView(cur) : {})
   };
 }
 
@@ -265,6 +298,19 @@ function ensureWindow() {
   return win;
 }
 
+// A window that has shown one call ending has stopped its microphone and
+// closed its connections for good. The next call (joining a room's call
+// again a moment after leaving it, say) gets a fresh window.
+function freshWindow() {
+  if (winEnded && win && !win.isDestroyed()) {
+    const old = win;
+    win = null;
+    winReady = false;
+    old.destroy();
+  }
+  winEnded = false;
+}
+
 function showWindow({ ringing = false, focus = true } = {}) {
   const w = ensureWindow();
   const reveal = () => {
@@ -292,6 +338,7 @@ function openDeviceTest() {
     return;
   }
   if (cur) clearCurrent();
+  freshWindow();
   deviceTest = true;
   showWindow({ ringing: false, focus: true });
   push();
@@ -324,7 +371,8 @@ function clearCurrent() {
 
 // ── Server traffic ─────────────────────────────────────────────────────────
 
-const callPath = (c, what) => `/api/chat/calls/${encodeURIComponent(c.call.id)}/${what}`;
+const callPath = (c, what) =>
+  `/api/chat/${c.kind === 'room' ? 'room-calls' : 'calls'}/${encodeURIComponent(c.call.id)}/${what}`;
 
 function stopTimers(c) {
   clearTimeout(c.pollTimer);
@@ -349,8 +397,16 @@ function schedulePoll(c, ms) {
 
 async function pollOnce(c) {
   if (cur !== c || isOver(c) || !c.call) return;
+  const epoch = c.epoch;
   const res = await request(callPath(c, 'poll'), { method: 'POST', body: { deviceId, after: c.cursor } });
   if (cur !== c || isOver(c)) return;
+  if (c.kind === 'room') {
+    // Asked before this Launcher joined: what it says is already old.
+    if (epoch === c.epoch) roomPolled(c, res);
+    const more = res.ok && res.data && Array.isArray(res.data.signals) && res.data.signals.length >= R.POLL_MAX_SIGNALS;
+    schedulePoll(c, more ? 0 : undefined);
+    return;
+  }
   if (res.ok && res.data) {
     const signals = Array.isArray(res.data.signals) ? res.data.signals : [];
     if (signals.length > 0) {
@@ -374,6 +430,32 @@ async function pollOnce(c) {
   schedulePoll(c, full ? 0 : undefined);
 }
 
+// A room call's poll: who is in it first (the window makes or drops its
+// connections), then the set-up messages addressed to me.
+function roomPolled(c, res) {
+  if (res.ok && res.data) {
+    if (res.data.call) applyRoomCall(c, res.data.call);
+    if (cur !== c || isOver(c)) return;
+    // Not in it on this Launcher yet (still ringing, or the join is on its
+    // way): nothing is taken, so nothing is lost before the window is ready.
+    if (!c.peerReady) return;
+    const signals = Array.isArray(res.data.signals) ? res.data.signals : [];
+    if (signals.length > 0) {
+      const top = Math.max(...signals.map((s) => Number(s.seq) || 0));
+      c.cursor = Number.isFinite(res.data.cursor) ? res.data.cursor : Math.max(c.cursor, top);
+      deliver(
+        c,
+        signals.map((s) => ({ kind: s.kind, payload: s.payload, from: s.from, fromSession: s.fromSession }))
+      );
+    }
+  } else if (res.httpStatus === 404 && c.state === 'incoming-ringing') {
+    // Taken out of the room while it rang.
+    c.state = 'ended';
+    c.words = 'The call stopped ringing';
+    afterEnd(c, { quick: true });
+  }
+}
+
 function deliver(c, signals) {
   if (win && !win.isDestroyed() && winReady) win.webContents.send('call:signals', signals);
   else c.inbox.push(...signals);
@@ -381,9 +463,9 @@ function deliver(c, signals) {
 
 // Offers, answers and restart requests go at once; network addresses
 // (candidates, which come in bursts) are gathered for 250 ms.
-function queueSignal(c, kind, payload) {
+function queueSignal(c, kind, payload, to) {
   if (cur !== c || isOver(c)) return;
-  c.outbox.push({ kind, payload });
+  c.outbox.push(to ? { to: to.id, toSession: to.session, kind, payload } : { kind, payload });
   if (kind !== 'candidate') {
     clearTimeout(c.flushTimer);
     c.flushTimer = null;
@@ -450,6 +532,62 @@ function applyCall(c, call) {
   }
 }
 
+// A room call as the server has it now.
+function applyRoomCall(c, call) {
+  c.call = call;
+  const me = meId();
+  const st = R.roomLocalState(call, me, deviceId);
+  if (c.state === 'incoming-ringing') {
+    if (st === 'ringing') return;
+    const mine = R.roomMember(call, me);
+    c.state = 'ended';
+    if (st === 'elsewhere') {
+      c.words = 'Answered on another computer';
+      afterEnd(c, { quick: true });
+    } else if (st === 'ended' || (mine && mine.state === 'missed')) {
+      // Nobody picked up here: say so (once), as for any missed call.
+      c.words = `Missed call in ${c.room.name}`;
+      notifyMissed(roomMissed(c, call));
+      afterEnd(c, { quick: st !== 'ended' });
+    } else {
+      c.words = 'The call stopped ringing';
+      afterEnd(c, { quick: true });
+    }
+    return;
+  }
+  if (c.state !== 'connecting' && c.state !== 'active') return;
+  // The join is still on its way: its own answer says how it went.
+  if (!c.peerReady || st === 'ringing') return;
+  if (st === 'in') {
+    // Someone joined or left: the window is told who is in it now.
+    const sig = JSON.stringify([R.roomPeers(call, me), R.roomRinging(call, me)]);
+    if (sig !== c.sig) {
+      c.sig = sig;
+      push();
+    }
+    return;
+  }
+  c.state = 'ended';
+  if (st === 'elsewhere') c.words = 'You joined on another computer';
+  else if (st === 'ended') c.words = 'Call ended';
+  else {
+    c.words = 'The connection was lost';
+    c.detail = 'The network dropped for too long to carry on. You can join again from the room.';
+  }
+  postEnd(c, null);
+  afterEnd(c);
+}
+
+// A room call nobody answered here, shaped for the "Missed call" card.
+function roomMissed(c, call) {
+  return {
+    id: call.id,
+    video: call.video,
+    conversationId: call.conversationId,
+    from: { identityId: call.startedBy.identityId, name: `${R.firstName(call.startedBy.name)} in ${c.room.name}` }
+  };
+}
+
 function endedRemotely(c, call) {
   const was = c.state;
   c.state = 'ended';
@@ -463,6 +601,7 @@ function endedRemotely(c, call) {
 }
 
 function afterEnd(c, { quick = false } = {}) {
+  winEnded = true;
   stopTimers(c);
   push();
   if (c.call) refreshConversation(c.call.conversationId, c.other.identityId);
@@ -476,6 +615,16 @@ function afterEnd(c, { quick = false } = {}) {
 
 async function postEnd(c, reason) {
   if (!c.call) return null;
+  if (c.kind === 'room') {
+    // Declining stops the ring; anything else is leaving (the call carries on
+    // for the others, and ends when the last person leaves).
+    const res = await request(callPath(c, reason === 'decline' ? 'decline' : 'leave'), {
+      method: 'POST',
+      body: { deviceId, stats: currentStats(c) }
+    });
+    refreshConversation(c.room.conversationId, null);
+    return res;
+  }
   const stats = currentStats(c);
   const res = await request(callPath(c, 'end'), {
     method: 'POST',
@@ -504,6 +653,7 @@ async function start(identityId, video) {
   if (!person || !buttons.enabled) return { ok: false, error: buttons.reason || 'They cannot be called' };
 
   if (cur) clearCurrent();
+  freshWindow();
   deviceTest = false;
   const c = newCall({
     role: 'caller',
@@ -565,10 +715,149 @@ async function start(identityId, video) {
   return { ok: false, error: c.words };
 }
 
+// ── Room calls ─────────────────────────────────────────────────────────────
+
+function roomConversation(conversationId) {
+  const snap = chatSnapshot() || {};
+  return (snap.conversations || []).find((x) => x && x.id === conversationId && x.room) || null;
+}
+
+// I am in the room's call on this Launcher (started or joined).
+function enterRoom(c, data) {
+  c.call = data.call;
+  c.iceServers = Array.isArray(data.iceServers) ? data.iceServers : [];
+  c.relay = data.relay === true;
+  c.epoch += 1;
+  c.cursor = 0;
+  c.state = 'active';
+  c.words = '';
+  c.peerReady = true;
+  c.stats.startedAt = Date.now();
+  handledRings.add(c.call.id);
+  keepAwake(c);
+  if (win && !win.isDestroyed()) win.setAlwaysOnTop(false);
+  push();
+  schedulePoll(c, 0);
+}
+
+function roomRefusal(c, res) {
+  const data = res.data || {};
+  c.state = 'ended';
+  if (res.httpStatus === 409 && data.code === 'full') {
+    c.words = 'The call is full';
+    c.detail = `${(data.call && data.call.max) || 5} people are already in it. Try again when someone leaves.`;
+  } else if (res.httpStatus === 409 && data.code === 'gone') {
+    c.words = 'The call has ended';
+  } else if (data.code === 'alone') {
+    c.words = 'Nobody else in this room can be called yet';
+  } else if (res.state === 'signIn') {
+    c.words = 'Sign in to ACOMS.Controller to make calls';
+  } else {
+    c.words = 'Could not join the call';
+    c.detail = res.message || '';
+  }
+  afterEnd(c);
+}
+
+// Start a call in a room, or join the one that is going.
+async function startRoom(conversationId, video) {
+  if (!request) return { ok: false, error: 'Chat is not set up in this Launcher' };
+  if (cur && !isOver(cur)) {
+    if (cur.kind === 'room' && cur.room.conversationId === conversationId) {
+      focus();
+      return { ok: true };
+    }
+    return { ok: false, error: 'You are already in a call' };
+  }
+  const snap = chatSnapshot() || {};
+  if (!snap.me) return { ok: false, error: 'Sign in to ACOMS.Controller to make calls' };
+  if (!R.roomCallsOn(snap.me)) return { ok: false, error: 'Calls in rooms are not switched on yet' };
+  const conv = roomConversation(conversationId);
+  if (!conv) return { ok: false, error: 'That room is not there any more' };
+
+  if (cur) clearCurrent();
+  freshWindow();
+  deviceTest = false;
+  const c = newCall({
+    kind: 'room',
+    room: { conversationId, name: conv.room.name },
+    role: 'caller',
+    other: { identityId: null, name: conv.room.name },
+    video,
+    state: 'connecting',
+    words: 'Starting the call…'
+  });
+  cur = c;
+  showWindow({ ringing: false, focus: true });
+  push();
+
+  const res = await request('/api/chat/room-calls', {
+    method: 'POST',
+    body: { conversationId, video: Boolean(video), deviceId }
+  });
+  if (cur !== c) return { ok: false };
+  const got = res.ok && res.data && res.data.call;
+  if (c.cancelPending || c.state === 'ended') {
+    // Closed while it was being made: leave what was just joined.
+    if (got) {
+      c.call = res.data.call;
+      postEnd(c, null);
+    }
+    return { ok: false };
+  }
+  if (got) {
+    enterRoom(c, res.data);
+    return { ok: true };
+  }
+  roomRefusal(c, res);
+  return { ok: false, error: c.words };
+}
+
+function showRoomRing(call) {
+  handledRings.add(call.id);
+  deviceTest = false;
+  if (cur) clearCurrent();
+  freshWindow();
+  const conv = roomConversation(call.conversationId);
+  const name = conv ? conv.room.name : 'Room';
+  const c = newCall({
+    kind: 'room',
+    room: { conversationId: call.conversationId, name },
+    role: 'callee',
+    call,
+    other: { identityId: null, name },
+    video: call.video,
+    state: 'incoming-ringing',
+    words: `${R.firstName(call.startedBy && call.startedBy.name)} is calling: ${call.video ? 'video' : 'voice'} call`
+  });
+  cur = c;
+  showWindow({ ringing: true, focus: false });
+  push();
+  schedulePoll(c, 0);
+}
+
+async function answerRoom(c, withVideo) {
+  c.video = Boolean(withVideo);
+  c.state = 'connecting';
+  c.words = 'Joining…';
+  showWindow({ ringing: false, focus: true });
+  push();
+  const res = await request(callPath(c, 'join'), { method: 'POST', body: { deviceId } });
+  if (cur !== c) return;
+  const got = res.ok && res.data && res.data.call;
+  if (c.state === 'ended') {
+    if (got) postEnd(c, null); // hung up while joining: leave again
+    return;
+  }
+  if (got) enterRoom(c, res.data);
+  else roomRefusal(c, res);
+}
+
 function showRing(call) {
   handledRings.add(call.id);
   deviceTest = false;
   if (cur) clearCurrent();
+  freshWindow();
   const c = newCall({
     role: 'callee',
     call,
@@ -588,6 +877,10 @@ function showRing(call) {
 async function answer(withVideo) {
   const c = cur;
   if (!c || c.state !== 'incoming-ringing' || !c.call) return;
+  if (c.kind === 'room') {
+    answerRoom(c, withVideo);
+    return;
+  }
   c.video = Boolean(withVideo);
   c.state = 'connecting';
   c.words = 'Connecting…';
@@ -627,6 +920,7 @@ async function hangup(reason) {
   const was = c.state;
   c.state = 'ended';
   if (was === 'incoming-ringing') c.words = 'You declined the call';
+  else if (c.kind === 'room') c.words = 'You left the call';
   else if (was === 'outgoing-ringing') c.words = 'Call cancelled';
   else if (reason === 'failed' && c.stats.connectedAt !== null) {
     // It was talking, then could not get back within 30 seconds.
@@ -642,7 +936,8 @@ async function hangup(reason) {
     c.cancelPending = true; // the call is still being made; ended when it is
     return;
   }
-  const res = await postEnd(c, reason === 'failed' ? 'failed' : null);
+  const how = c.kind === 'room' && was === 'incoming-ringing' ? 'decline' : reason === 'failed' ? 'failed' : null;
+  const res = await postEnd(c, how);
   if (res && res.ok && res.data && res.data.call) c.call = res.data.call;
 }
 
@@ -650,8 +945,19 @@ async function hangup(reason) {
 
 // Every chat sync: { me, calls } where calls are the ones ringing for me
 // (undefined from a Controller without calls).
-function onSync({ me, calls }) {
+function onSync({ me, calls, roomCalls }) {
   if (!Array.isArray(calls) || !me) return;
+  const rooms = Array.isArray(roomCalls) ? roomCalls : [];
+  if (cur && cur.kind === 'room') {
+    // A room call ringing here that sync no longer lists as ringing for me:
+    // the poll says why.
+    if (cur.state === 'incoming-ringing' && cur.call) {
+      const now = rooms.find((x) => x && x.id === cur.call.id);
+      if (!now || R.roomLocalState(now, me.identityId, deviceId) !== 'ringing') pollOnce(cur);
+      return;
+    }
+    if (!isOver(cur)) return;
+  }
   if (cur && cur.state === 'incoming-ringing' && cur.call && !calls.some((x) => x.id === cur.call.id)) {
     // It stopped ringing. The poll says why; if this server will not let me
     // poll a call I have not answered, just stop the ring quietly (a missed
@@ -667,7 +973,12 @@ function onSync({ me, calls }) {
   }
   if (cur && !isOver(cur)) return;
   const ring = R.ringToShow(calls, me.identityId, handledRings);
-  if (ring) showRing(ring);
+  if (ring) {
+    showRing(ring);
+    return;
+  }
+  const roomRing = R.roomRingToShow(rooms, me.identityId, handledRings);
+  if (roomRing) showRoomRing(roomRing);
 }
 
 function notifyMissed(call) {
@@ -720,28 +1031,40 @@ function registerIpc() {
     if (fromWindow(event)) hangup();
   });
   ipcMain.on('call:failed', (event) => {
-    if (fromWindow(event)) hangup('failed');
+    // In a room call one connection failing is not the call failing.
+    if (fromWindow(event) && !(cur && cur.kind === 'room')) hangup('failed');
   });
   ipcMain.on('call:remote-bye', (event) => {
     // The other side said goodbye on the data channel: end now rather than
     // wait for the next poll.
     if (!fromWindow(event) || !cur || isOver(cur)) return;
     const c = cur;
+    if (c.kind === 'room') {
+      // One person left; the call carries on. Ask who is in it now.
+      schedulePoll(c, 0);
+      return;
+    }
     c.state = 'ended';
     c.words = 'Call ended';
     postEnd(c, null);
     afterEnd(c);
   });
-  ipcMain.on('call:signal', (event, kind, payload) => {
+  ipcMain.on('call:signal', (event, kind, payload, to) => {
     if (!fromWindow(event) || !cur) return;
     if (!['offer', 'answer', 'candidate', 'restart'].includes(kind)) return;
-    queueSignal(cur, kind, payload && typeof payload === 'object' ? JSON.parse(JSON.stringify(payload)) : null);
+    // In a room call every set-up message says who it is for.
+    let target = null;
+    if (cur.kind === 'room') {
+      if (!to || typeof to.id !== 'string' || !Number.isInteger(to.session)) return;
+      target = { id: to.id, session: to.session };
+    }
+    queueSignal(cur, kind, payload && typeof payload === 'object' ? JSON.parse(JSON.stringify(payload)) : null, target);
   });
   ipcMain.on('call:connected', (event, info) => {
     if (!fromWindow(event) || !cur || isOver(cur)) return;
     if (cur.stats.connectedAt === null) cur.stats.connectedAt = Date.now();
     if (info && (info.route === 'direct' || info.route === 'relay')) cur.stats.route = info.route;
-    if (cur.state === 'connecting') {
+    if (cur.state === 'connecting' && cur.kind !== 'room') {
       cur.state = 'active';
       cur.words = '';
     }
@@ -761,7 +1084,9 @@ function registerIpc() {
     if (fromWindow(event) && win && !win.isDestroyed()) win.close();
   });
   ipcMain.on('call:open-chat', (event) => {
-    if (fromWindow(event) && cur && cur.call) openChatAt(cur.call.conversationId);
+    if (!fromWindow(event) || !cur) return;
+    const id = cur.room ? cur.room.conversationId : cur.call ? cur.call.conversationId : null;
+    if (id) openChatAt(id);
   });
   ipcMain.handle('call:save-device', (event, kind, device) => {
     if (!fromWindow(event)) return null;
@@ -907,12 +1232,14 @@ const dev = {
   displayRequests: () => displayRequests,
   answer,
   hangup,
-  start
+  start,
+  startRoom
 };
 
 module.exports = {
   init,
   start,
+  startRoom,
   openDeviceTest,
   focus,
   busy,

@@ -37,11 +37,14 @@ const { startFake } = require('../test/fake-controller');
 const MODE = process.env.CALL_SERVER === 'controller' ? 'controller' : 'fake';
 const SERVER_DIR = process.env.CALL_SERVER_DIR || 'C:\\Dev\\ACOMS.Controller-calls\\apps\\todo';
 const FAKE_ONLY = ['relay', 'relay-down', 'reconnect', 'reconnect-callee'];
+// The room call (three Launchers in one call) runs against the real routes
+// only: the fake has no rooms.
+const CONTROLLER_ONLY = ['room'];
 
 const ROOT = path.join(__dirname, '..');
 const WORK = path.join(os.tmpdir(), 'acoms-call-smoke');
 const SHOTS = process.env.CALL_SHOTS || null;
-const ALL = ['full', 'decline', 'cancel', 'missed', 'busy', 'relay', 'relay-down', 'reconnect', 'reconnect-callee', 'quit', 'devices'];
+const ALL = ['full', 'decline', 'cancel', 'missed', 'busy', 'relay', 'relay-down', 'reconnect', 'reconnect-callee', 'quit', 'devices', 'room'];
 const TURN_USER = 'acoms-smoke';
 const TURN_PASS = 'smoke-only';
 let marks = null;
@@ -82,7 +85,7 @@ void net;
 const PEOPLE = [
   { identityId: 'p-dion', name: 'Dion Test', port: 0, role: 'caller', key: 'a' },
   { identityId: 'p-jd', name: 'JD Test', port: 0, role: 'callee', key: 'b' },
-  { identityId: 'p-third', name: 'Third Person', port: null }
+  { identityId: 'p-third', name: 'Third Person', port: null, role: 'callee', key: 'c' }
 ];
 
 function portalsFor(port) {
@@ -209,7 +212,7 @@ async function startControllerServer() {
   const child = spawn('npm run calls:dev', {
     cwd: SERVER_DIR,
     shell: true,
-    env: { ...process.env, CALLS_DEV_READY_FILE: ready, CALLS_DEV_PORTS: '47801,47802', CALLS_DEV_LOG: '1' },
+    env: { ...process.env, CALLS_DEV_READY_FILE: ready, CALLS_DEV_PORTS: '47801,47802,47803', CALLS_DEV_LOG: '1' },
     stdio: ['ignore', 'pipe', 'pipe']
   });
   child.stdout.pipe(log);
@@ -243,7 +246,54 @@ async function startControllerScenario(scenario, timeouts) {
   };
 }
 
+// ── The room call: three Launchers, the real routes only ───────────────────
+async function runRoomScenario() {
+  const scenario = 'room';
+  const c = await startControllerServer();
+  const port = c.ports['p-dion'];
+  await httpJson(port, 'POST', '/__test/reset', {});
+  await httpJson(port, 'POST', '/__test/room', { name: 'Fibre Crew' });
+  await httpJson(Number(new URL(marks.url).port), 'POST', '/reset', {});
+  const started = Date.now();
+  const seats = [
+    { ...PEOPLE[0], key: 'a', role: 'caller' },
+    { ...PEOPLE[1], key: 'b', role: 'callee' },
+    { ...PEOPLE[2], key: 'c', role: 'callee' }
+  ];
+  const runs = [];
+  for (const s of seats) {
+    runs.push(launch(s, scenario, c.ports[s.identityId], { ACOMS_CALL_MARKS_URL: marks.url, ACOMS_CALL_SEAT: s.key }));
+    await new Promise((r) => setTimeout(r, 1500));
+  }
+  const exits = await Promise.all(runs.map((r) => r.done));
+  const results = runs.map((r) => readResult(r.out));
+  const state = await httpJson(port, 'GET', '/__test/state');
+  const call = (state.roomCalls || [])[0];
+  const stats = call ? Object.values(call.stats || {}) : [];
+  const checks = {
+    oneRoomCall: (state.roomCalls || []).length === 1,
+    serverEnded: Boolean(call && call.status === 'ended' && call.endReason === 'hangup'),
+    serverStatsAllThree: stats.length === 3 && stats.every((x) => x && x.connected === true),
+    oneLineInTheRoom: (state.messages || []).filter((m) => m.kind === 'call').length === 1
+  };
+  const ok = results.every((r) => r && r.ok) && Object.values(checks).every((v) => v === true);
+  return {
+    scenario,
+    ok,
+    seconds: Math.round((Date.now() - started) / 1000),
+    exit: exits.map((e) => e.code),
+    caller: results[0],
+    callee: results[1],
+    third: results[2],
+    server: call ? [{ id: call.id, endReason: call.endReason, stats: call.stats }] : [],
+    checks,
+    events: [],
+    logs: runs.map((r) => r.logFile)
+  };
+}
+
 async function runScenario(scenario) {
+  if (scenario === 'room') return runRoomScenario();
   // A fresh fake per scenario. The missed call uses a short ring so the test
   // does not sit through 45 seconds of it.
   const timeouts = scenario === 'missed' ? { ringMs: 8000 } : {};
@@ -336,7 +386,8 @@ async function runScenario(scenario) {
 function line(r) {
   const mark = r.ok ? 'PASS' : 'FAIL';
   const parts = [];
-  for (const [who, res] of [['caller', r.caller], ['callee', r.callee]]) {
+  const sides = r.scenario === 'room' ? [['seat a', r.caller], ['seat b', r.callee], ['seat c', r.third]] : [['caller', r.caller], ['callee', r.callee]];
+  for (const [who, res] of sides) {
     if (!res) {
       parts.push(`${who}: NO RESULT`);
       continue;
@@ -356,6 +407,7 @@ async function main() {
   const wanted = process.argv.slice(2).filter((s) => ALL.includes(s));
   let scenarios = wanted.length ? wanted : ALL;
   if (MODE === 'controller') scenarios = scenarios.filter((s) => !FAKE_ONLY.includes(s));
+  else scenarios = scenarios.filter((s) => !CONTROLLER_ONLY.includes(s));
   fs.mkdirSync(WORK, { recursive: true });
   console.log(
     `Call smoke test against ${MODE === 'controller' ? `the REAL Controller routes (${SERVER_DIR})` : 'the fake Controller'}: ${scenarios.join(', ')}  (work folder ${WORK})`
@@ -400,7 +452,7 @@ async function main() {
   await marks.close();
   if (controller) await controller.shutdown();
   fs.writeFileSync(path.join(WORK, `summary-${MODE}.json`), JSON.stringify(results, null, 2));
-  const shots = results.flatMap((r) => [...((r.caller && r.caller.shots) || []), ...((r.callee && r.callee.shots) || [])]);
+  const shots = results.flatMap((r) => [...((r.caller && r.caller.shots) || []), ...((r.callee && r.callee.shots) || []), ...((r.third && r.third.shots) || [])]);
   if (shots.length) console.log(`Screenshots:\n  ${shots.join('\n  ')}`);
   const failed = results.filter((r) => !r.ok);
   console.log(failed.length ? `FAILED: ${failed.map((r) => r.scenario).join(', ')}` : `ALL PASSED (${results.length} scenarios)`);

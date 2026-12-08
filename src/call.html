@@ -19,6 +19,10 @@
       <video id="remote-screen" class="stage__video stage__video--screen" autoplay playsinline muted hidden></video>
       <video id="remote-cam" class="stage__video" autoplay playsinline muted hidden></video>
 
+      <!-- A room call: one tile per person (call-window.js builds them). When
+           someone shares a screen the tiles move to the strip beside it. -->
+      <div id="grid" class="grid" data-n="0" hidden></div>
+
       <div id="who" class="who">
         <!-- No camera: the name in big type is the picture (Dion 2026-12-08), and the
              line above it grows as they talk. -->
@@ -39,6 +43,8 @@
         </span>
         <span id="remote-deaf" class="tag tag--warn" hidden></span>
         <span id="reconnecting" class="tag tag--warn" hidden>Reconnecting…</span>
+        <!-- A room call: who it is still ringing for. -->
+        <span id="ringing" class="tag" hidden></span>
         <!-- Shown only when the connection is fair or poor: whose, in words. -->
         <span id="net" class="tag net" data-bars="0" hidden>
           <span class="net__bars" aria-hidden="true"><i></i><i></i><i></i></span>

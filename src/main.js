@@ -1190,6 +1190,10 @@ ipcMain.handle('chat:call-start', (_event, identityId, video) =>
   calls.start(typeof identityId === 'string' ? identityId : '', video === true)
 );
 ipcMain.handle('chat:call-focus', () => calls.focus());
+// A call in a room (up to five people): starts one, or joins the one going.
+ipcMain.handle('chat:room-call-start', (_event, conversationId, video) =>
+  calls.startRoom(typeof conversationId === 'string' ? conversationId : '', video === true)
+);
 // "Check microphone and camera", before any call.
 ipcMain.handle('chat:device-test', () => calls.openDeviceTest());
 ipcMain.handle('chat:sign-in', () => {
