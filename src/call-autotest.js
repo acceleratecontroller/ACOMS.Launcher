@@ -236,6 +236,11 @@ function start({ role, chat, calls, openChat }) {
     await until((r) => r.camera.framesDecoded > 0, 20000, 'their camera');
     await muteRoundTrip('caller', 'callee', 20000);
     await watchTheirMute('caller', 30000);
+    // Their sound off on my computer, and back on.
+    calls.dev.command({ cmd: 'silence', on: true });
+    const quiet = await until((x) => x.local.silenced && x.local.theirAudioMuted, 5000, 'their sound off here');
+    calls.dev.command({ cmd: 'silence', on: false });
+    const loud = await until((x) => !x.local.silenced && !x.local.theirAudioMuted, 5000, 'their sound back on');
     // They minimise their window: I stop sending them pictures; they come
     // back: I start again.
     await marked('callee-hidden', 60000);
@@ -259,6 +264,7 @@ function start({ role, chat, calls, openChat }) {
     Object.assign(result.checks, mediaChecks(r), {
       route: r.route === 'direct' || r.route === 'relay',
       muteRoundTripSeen: Boolean(r.seen.remoteMuteOn && r.seen.remoteMuteOffAfter),
+      theirSoundOffAndOn: Boolean(quiet) && Boolean(loud),
       sharingThroughOwnPicker: Boolean(r.local.sharing) && calls.dev.displayRequests() > 0,
       shareCaptureCapped: Boolean(r.screenCapture && r.screenCapture.width <= r.shareMax.width && r.screenCapture.height <= r.shareMax.height),
       pausedWhileTheyLookedAway: Boolean(paused) && Boolean(resumed),
