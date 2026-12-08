@@ -47,7 +47,7 @@ let lastRestartAt = 0;
 let route = null;
 let devices = [];
 let speakerId = '';
-const timers = { connect: null, disconnect: null, recover: null, stats: null, clock: null, ask: null, note: null };
+const timers = { connect: null, disconnect: null, recover: null, stats: null, clock: null, ask: null, note: null, level: null };
 let selfHidden = false; // the person hid their own preview (they are still seen)
 let deviceTestMode = false;
 // Reconnect bookkeeping, also what the dev autopilot reports.
@@ -93,9 +93,10 @@ function render() {
   const name = (view.other && view.other.name) || 'Someone';
   document.title = `Call with ${name}`;
   $('remote-tile-label').textContent = name;
-  $('initials').textContent = R.initials(name);
-  $('name').textContent = name;
-  $('words').textContent = view.words || '';
+  const first = name.trim().split(' ')[0];
+  $('name-first').textContent = first;
+  $('name-rest').textContent = name.trim().slice(first.length).trim();
+  renderWords();
   $('detail').textContent = view.detail || '';
   $('answer-video').hidden = false;
 
@@ -134,6 +135,34 @@ function renderControls() {
   share.title = sharing ? 'Stop sharing your screen' : 'Share a screen or a window';
   const live = view && (view.state === 'connecting' || view.state === 'active');
   for (const id of ['camera', 'share']) $(id).disabled = !live || !lanes;
+}
+
+// The words beside the voice line: what the call is doing (Calling…, Call
+// ended), else Talking while their voice is coming in.
+let talking = false;
+function renderWords() {
+  $('words').textContent = (view && view.words) || (talking ? 'Talking' : '');
+}
+
+// Their voice as a line: how loud the sound arriving from them is, read from
+// the connection (no extra audio processing). Flat when they are muted, when
+// I have their sound off, and when there is no call.
+function sampleLevel() {
+  let level = 0;
+  const live = Boolean(view && view.state === 'active' && lanes && !remote.mute && !silenced);
+  if (live) {
+    try {
+      for (const src of lanes.audio.receiver.getSynchronizationSources()) level = Math.max(level, src.audioLevel || 0);
+    } catch {
+      level = 0;
+    }
+  }
+  $('level').style.width = `${Math.min(100, Math.round(Math.sqrt(level) * 130))}%`;
+  const now = level > 0.02;
+  if (now !== talking) {
+    talking = now;
+    renderWords();
+  }
 }
 
 function renderStage() {
@@ -1297,6 +1326,7 @@ async function onIceState() {
       setTimeout(prefetchSources, 1500);
       tuneSenders();
       timers.stats = setInterval(sampleQuality, R.SAMPLE_MS);
+      timers.level = setInterval(sampleLevel, 100);
     } else {
       Call.stats({ route, reconnects });
     }
@@ -1320,6 +1350,8 @@ function teardown() {
     clearTimeout(timers[key]);
     clearInterval(timers[key]);
   }
+  talking = false;
+  $('level').style.width = '0';
   showReconnecting(false);
   $('picker').hidden = true;
   stopChecks();
@@ -1523,6 +1555,7 @@ async function autotestReport() {
     route,
     reconnects,
     noMic,
+    voiceLine: $('level').style.width,
     local: { muted, camOn, sharing, silenced, theirAudioMuted: $('remote-audio').muted },
     seen: { ...seen },
     remoteState: { ...remote },

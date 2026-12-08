@@ -20,9 +20,13 @@
       <video id="remote-cam" class="stage__video" autoplay playsinline muted hidden></video>
 
       <div id="who" class="who">
-        <div id="initials" class="who__circle"></div>
-        <div id="name" class="who__name"></div>
-        <div id="words" class="who__words"></div>
+        <!-- No camera: the name in big type is the picture (Dion 2026-12-08), and the
+             line above it grows as they talk. -->
+        <div class="who__level">
+          <span class="who__meter" aria-hidden="true"><i id="level"></i></span>
+          <span id="words" class="who__words"></span>
+        </div>
+        <div id="name" class="who__name"><span id="name-first"></span> <span id="name-rest"></span></div>
         <div id="detail" class="who__detail"></div>
       </div>
 
