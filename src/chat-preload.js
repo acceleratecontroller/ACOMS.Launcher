@@ -69,6 +69,13 @@ contextBridge.exposeInMainWorld('acomsChat', {
   clipboardFiles: () => ipcRenderer.invoke('chat:clipboard-files'),
   readClipboardFile: (path) => ipcRenderer.invoke('chat:read-clipboard-file', path),
 
+  // Calls (1.0.57): ring someone in a direct message (video: true for a video
+  // call). Resolves to { ok, error? }. focusCall brings the call window forward.
+  startCall: (identityId, video) => ipcRenderer.invoke('chat:call-start', identityId, video === true),
+  focusCall: () => ipcRenderer.invoke('chat:call-focus'),
+  // Open the microphone, speaker and camera check (no call needed).
+  checkDevices: () => ipcRenderer.invoke('chat:device-test'),
+
   // Open ACOMS.Controller so the person can sign in again.
   signIn: () => ipcRenderer.invoke('chat:sign-in'),
   retry: () => ipcRenderer.invoke('chat:retry')

@@ -2,6 +2,32 @@
 
 const { app, BrowserWindow, ipcMain, nativeImage, shell, screen, Tray, Menu, net } = require('electron');
 const path = require('path');
+
+// ---------------------------------------------------------------------------
+// Developer overrides — ONLY when running from source (never in an installed
+// build), so two Launchers can run side by side on one PC against a fake
+// Controller (test/fake-controller.js, scripts/call-smoke.js):
+//   ACOMS_LAUNCHER_USERDATA  a separate settings folder (and no single-instance lock)
+//   ACOMS_LAUNCHER_PORTALS   a different portals.json
+//   ACOMS_CALL_FAKE_MEDIA=1  Chromium's fake camera and microphone
+//   ACOMS_CALL_AUTOTEST      caller | callee: the call autopilot (call-autotest.js)
+// The settings folder has to be set before anything reads it (store.js reads
+// it when it is first required), so this runs before the other requires.
+const DEV = !app.isPackaged;
+const DEV_USERDATA = DEV && process.env.ACOMS_LAUNCHER_USERDATA ? path.resolve(process.env.ACOMS_LAUNCHER_USERDATA) : null;
+if (DEV_USERDATA) app.setPath('userData', DEV_USERDATA);
+if (DEV && process.env.ACOMS_CALL_FAKE_MEDIA === '1') {
+  // Not use-fake-ui-for-media-stream: that also answers screen-share
+  // requests itself, skipping the Launcher's own picker the test is proving.
+  // Permission comes from calls.js's handler, as it does for real.
+  app.commandLine.appendSwitch('use-fake-device-for-media-stream');
+  // Two Launchers on one PC: with the GPU in use, the second one's fake
+  // camera delivered no frames at all once this PC's screens had gone to
+  // sleep (2026-12-04; reproduced with two bare Electron windows, cured by
+  // this). The smoke test only; an installed Launcher never gets here.
+  app.disableHardwareAcceleration();
+}
+const DEV_AUTOTEST = DEV && ['caller', 'callee'].includes(process.env.ACOMS_CALL_AUTOTEST) ? process.env.ACOMS_CALL_AUTOTEST : null;
 const fs = require('fs');
 const updater = require('./updater');
 const notifications = require('./notifications');
@@ -16,6 +42,7 @@ const {
 } = require('./window-rules');
 const { normaliseLocal, visiblePortals, probeLocal } = require('./local-portals');
 const chat = require('./chat');
+const calls = require('./calls');
 const tasks = require('./tasks');
 const leave = require('./leave');
 const chatFiles = require('./chat-files');
@@ -40,7 +67,10 @@ contextMenu.init();
 // The portal list lives in portals.json at the project root so it can be
 // edited without touching app logic. In a packaged build it is bundled
 // alongside the app (see the "files" array in package.json).
-const PORTALS_PATH = path.join(__dirname, '..', 'portals.json');
+const PORTALS_PATH =
+  DEV && process.env.ACOMS_LAUNCHER_PORTALS
+    ? path.resolve(process.env.ACOMS_LAUNCHER_PORTALS)
+    : path.join(__dirname, '..', 'portals.json');
 
 function loadConfig() {
   try {
@@ -1154,6 +1184,14 @@ ipcMain.handle('chat:read-clipboard-file', (_event, filePath) =>
   typeof filePath === 'string' ? chatFiles.readClipboardFile(filePath) : null
 );
 ipcMain.handle('chat:retry', () => chat.pollNow());
+// Calls (calls.js). Only the person's id and voice-or-video come from the
+// window; who they are and whether they can be called is checked there.
+ipcMain.handle('chat:call-start', (_event, identityId, video) =>
+  calls.start(typeof identityId === 'string' ? identityId : '', video === true)
+);
+ipcMain.handle('chat:call-focus', () => calls.focus());
+// "Check microphone and camera", before any call.
+ipcMain.handle('chat:device-test', () => calls.openDeviceTest());
 ipcMain.handle('chat:sign-in', () => {
   if (chatConfig) openPortal(chatConfig.portal);
 });
@@ -1224,7 +1262,8 @@ ipcMain.handle('update:install', () => {
 // ---------------------------------------------------------------------------
 // Single-instance lock: launching the app twice just refocuses the picker.
 // ---------------------------------------------------------------------------
-const gotLock = app.requestSingleInstanceLock();
+// A developer's second Launcher (its own settings folder) runs alongside.
+const gotLock = DEV_USERDATA ? true : app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
@@ -1303,6 +1342,35 @@ if (!gotLock) {
     });
     createChatTray();
 
+    // Calls ride on chat: its requests (and so its cookie), its sync for the
+    // ring, its conversations for the "call" line.
+    calls.init({
+      request: chat.request,
+      chatSnapshot: () => chat.snapshot(),
+      openChatAt: (conversationId) => openChat(conversationId),
+      refreshConversation: (conversationId, otherId) => chat.reloadConversation(conversationId, otherId)
+    });
+    chat.setCallHooks({
+      summary: () => calls.summary(),
+      onSync: (info) => calls.onSync(info),
+      onCallMessage: (m) => calls.onCallMessage(m)
+    });
+    calls.onChanged(() => {
+      chat.emit();
+      updater.callStateChanged(); // an update held back by the call can go now
+    });
+    updater.setCallCheck(() => calls.busy());
+    if (DEV_AUTOTEST) {
+      require('./call-autotest').start({ role: DEV_AUTOTEST, chat, calls, openChat });
+    }
+    // Developers only: open every kind of window and screenshot it
+    // (scripts/startup-check.js), to prove an Electron upgrade broke nothing.
+    if (DEV && process.env.ACOMS_LAUNCHER_STARTUP_CHECK) {
+      setTimeout(() => {
+        require('./dev-startup-check').run({ showPicker, openChat, openTasks, openCalendar, openImageViewer, popup, calls });
+      }, 1500);
+    }
+
     // Tasks: same session, same cookie. Its state goes to the Tasks window in
     // full; the tray icon and menu follow its overdue count.
     let tasksMenuState = '';
@@ -1341,7 +1409,7 @@ if (!gotLock) {
     autostart.init();
     if (process.argv.includes(OPEN_CHAT_ARG) && chatConfig) openChat();
     else if (process.argv.includes(OPEN_TASKS_ARG) && tasksConfig) openTasks();
-    else if (!autostart.launchedAtStartup()) showPicker();
+    else if (!autostart.launchedAtStartup() && !DEV_AUTOTEST) showPicker();
 
     // Clicking the Dock icon (macOS) re-opens the picker.
     app.on('activate', () => {
@@ -1349,7 +1417,16 @@ if (!gotLock) {
     });
   });
 
-  app.on('before-quit', () => {
+  // A call in progress is ended properly first (the other side is told at
+  // once, and the server gets the numbers), then the quit carries on.
+  let quittingAfterCall = false;
+  app.on('before-quit', (event) => {
+    if (!quittingAfterCall && calls.busy()) {
+      event.preventDefault();
+      quittingAfterCall = true;
+      calls.shutdown().finally(() => app.quit());
+      return;
+    }
     if (chatTray && !chatTray.isDestroyed()) chatTray.destroy();
     if (tasksTray && !tasksTray.isDestroyed()) tasksTray.destroy();
     tasks.dispose();

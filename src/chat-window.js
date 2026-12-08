@@ -211,15 +211,92 @@ function renderHeader() {
     ? state.conversations.find((c) => c.id === state.active.conversationId)
     : null;
   const typing = isTypingIn(conv);
-  headerEl.append(
-    presenceDot(person),
-    el('h2', 'thread__name', person.name),
-    el(
-      'span',
-      `thread__status${typing ? ' thread__status--typing' : ''}`,
-      typing ? 'typing…' : Presence.presenceOf(person).label
-    )
+  const buttons = CallRules.callButtons(person, state.call);
+  const status = buttons.inCallWithThem
+    ? el('span', 'thread__status thread__status--call', 'In call')
+    : el(
+        'span',
+        `thread__status${typing ? ' thread__status--typing' : ''}`,
+        typing ? 'typing…' : Presence.presenceOf(person).label
+      );
+  headerEl.append(presenceDot(person), el('h2', 'thread__name', person.name), status, el('span', 'thread__spacer'));
+  if (CallRules.callsOn(state.me)) {
+    headerEl.append(callButton('voice', person, buttons), callButton('video', person, buttons));
+  }
+}
+
+// ── Calls (1.0.57) ─────────────────────────────────────────────────────────
+// Voice and video buttons in a direct message's header, and the quiet line a
+// call leaves in the conversation. Flat icons, no emoji.
+
+const CallRules = window.acomsCallRules;
+const CALL_ICONS = {
+  voice:
+    'M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.8.7a2 2 0 0 1 1.7 2z',
+  video: 'M23 7l-7 5 7 5V7zM3 5h11a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z',
+  missed: 'M22 2l-6 6M16 2l6 6M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.8.7a2 2 0 0 1 1.7 2z'
+};
+
+function callIcon(kind, size) {
+  const s = svg('svg', { viewBox: '0 0 24 24', width: size, height: size, 'aria-hidden': 'true' });
+  s.append(
+    svg('path', {
+      d: CALL_ICONS[kind],
+      fill: 'none',
+      stroke: 'currentColor',
+      'stroke-width': 2,
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round'
+    })
   );
+  return s;
+}
+
+async function placeCall(person, video) {
+  const res = await window.acomsChat.startCall(person.identityId, video);
+  if (res && !res.ok && res.error) showLocalError(res.error);
+}
+
+function callButton(kind, person, buttons) {
+  const btn = el('button', `thread__call${buttons.inCallWithThem ? ' thread__call--live' : ''}`);
+  btn.type = 'button';
+  btn.append(callIcon(kind, 18));
+  const what = kind === 'video' ? 'Video call' : 'Voice call';
+  btn.setAttribute('aria-label', `${what} ${person.name}`);
+  if (buttons.inCallWithThem) {
+    btn.title = 'Show the call';
+    btn.addEventListener('click', () => window.acomsChat.focusCall());
+  } else if (!buttons.enabled) {
+    btn.disabled = true;
+    btn.title = buttons.reason;
+  } else {
+    btn.title = `${what} ${person.name}${person.online ? '' : ' (offline: if they do not answer it leaves them a missed call)'}`;
+    btn.addEventListener('click', () => placeCall(person, kind === 'video'));
+  }
+  return btn;
+}
+
+// A call in the thread: a centred line, not a bubble.
+function renderCallLine(m) {
+  const meId = state.me ? state.me.identityId : null;
+  const missed = CallRules.isMissedFor(m, meId);
+  const info = CallRules.callInfo(m) || {};
+  const line = el('div', `call-line${missed ? ' call-line--missed' : ''}`);
+  line.dataset.id = m.id;
+  line.append(callIcon(missed ? 'missed' : info.video ? 'video' : 'voice', 15));
+  line.append(el('span', 'call-line__text', CallRules.callLineText(m, meId)));
+  line.append(el('span', 'call-line__time', timeOf(m.createdAt)));
+  if (missed && CallRules.callsOn(state.me)) {
+    const person = activePerson();
+    const buttons = CallRules.callButtons(person, state.call);
+    const back = el('button', 'call-line__back', 'Call back');
+    back.type = 'button';
+    back.disabled = !buttons.enabled || buttons.inCallWithThem;
+    back.title = back.disabled ? buttons.reason : `Call ${m.senderName || 'them'} back`;
+    if (person) back.addEventListener('click', () => placeCall(person, Boolean(info.video)));
+    line.append(back);
+  }
+  return line;
 }
 
 // Turn the http(s) links and ACOMS job numbers (A1174, A1016B) in a message
@@ -325,6 +402,7 @@ let confirmDeleteId = null;
 let flashedId = null;
 
 function renderMessage(m, readAt) {
+  if (m.kind === 'call' && !m.deletedAt) return renderCallLine(m);
   const mine = state.me && m.senderId === state.me.identityId;
   const bubble = el('div', `msg${mine ? ' msg--mine' : ''}`);
   bubble.dataset.id = m.id;
@@ -866,7 +944,7 @@ function renderMessages() {
     msgs.length ? msgs[msgs.length - 1].id : ''
   }|${readAt || ''}|${changes}|${editingId || ''}|${confirmDeleteId || ''}|${state.highlightId || ''}|${
     replyTo ? replyTo.id : ''
-  }`;
+  }|${state.call ? `${state.call.state}:${state.call.withId}` : ''}`;
   if (key === drawnThreadKey) return;
 
   const switched = key.split('|')[0] !== drawnThreadKey.split('|')[0];
@@ -986,6 +1064,7 @@ function render() {
   pinnedBottom = false;
   jumpedToTarget = false;
   meEl.textContent = state.me ? `Signed in as ${state.me.name}` : '';
+  document.getElementById('check-devices').hidden = !CallRules.callsOn(state.me);
   renderNotice();
   renderPeople();
   renderRooms();
@@ -2053,6 +2132,7 @@ async function manageRoom(roomId) {
 }
 
 async function init() {
+  document.getElementById('check-devices').addEventListener('click', () => window.acomsChat.checkDevices());
   state = await window.acomsChat.getState();
   render();
   window.acomsChat.onState((next) => {

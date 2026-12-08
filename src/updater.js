@@ -16,6 +16,7 @@
 // can move onto the same path by widening CAN_SELF_INSTALL.
 
 const { app, Notification, shell, powerMonitor } = require('electron');
+const { installDecision } = require('./update-rules');
 const popup = require('./popup');
 
 // electron-updater is a production dependency, but requiring it must never be
@@ -305,8 +306,32 @@ function check({ manual = false } = {}) {
 
 // Restart into the new version. Safe to call when nothing is downloaded — it
 // simply does nothing.
+// A call in progress (calls.js, injected by main.js so the updater does not
+// depend on it). While one is, a restart waits for it to end.
+let inCall = () => false;
+let installAfterCall = false;
+
+function setCallCheck(fn) {
+  if (typeof fn === 'function') inCall = fn;
+}
+
+// main.js calls this whenever the call state changes: the call that held up
+// a restart has ended, so install now, as the person asked.
+function callStateChanged() {
+  if (installAfterCall && !inCall()) {
+    installAfterCall = false;
+    quitAndInstall();
+  }
+}
+
 function quitAndInstall() {
-  if (state.status !== 'ready' || !isEligible()) return;
+  const decision = installDecision({ status: state.status, eligible: isEligible(), inCall: inCall() });
+  if (decision === 'none') return;
+  if (decision === 'wait') {
+    installAfterCall = true;
+    setState({ message: 'Update ready — it installs when your call ends' });
+    return;
+  }
   quittingToInstall = true;
   // isSilent=TRUE: apply the update without showing the NSIS wizard again.
   //
@@ -375,6 +400,8 @@ module.exports = {
   check,
   quitAndInstall,
   isQuittingToInstall,
+  setCallCheck,
+  callStateChanged,
   onUpdateStatus,
   snapshot,
   RELEASES_PAGE

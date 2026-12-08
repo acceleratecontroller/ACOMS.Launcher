@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- The same lock-down as chat: our own files only. Media is the call's
+         own streams (mediastream:, blob:); thumbnails in the share picker are
+         data: pictures made by the main process. WebRTC itself is not
+         governed by the CSP. -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:; media-src 'self' blob: mediastream:;"
+    />
+    <title>ACOMS Call</title>
+    <link rel="stylesheet" href="call.css" />
+  </head>
+  <body data-screen="loading">
+    <div class="callarea" id="callarea">
+    <main class="stage" id="stage">
+      <video id="remote-screen" class="stage__video stage__video--screen" autoplay playsinline muted hidden></video>
+      <video id="remote-cam" class="stage__video" autoplay playsinline muted hidden></video>
+
+      <div id="who" class="who">
+        <div id="initials" class="who__circle"></div>
+        <div id="name" class="who__name"></div>
+        <div id="words" class="who__words"></div>
+        <div id="detail" class="who__detail"></div>
+      </div>
+
+      <div class="topbar">
+        <span id="timer" class="topbar__timer" hidden></span>
+        <span id="route" class="tag" hidden></span>
+        <span id="remote-muted" class="tag tag--warn" hidden>
+          <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path d="M1 1l22 22M9 9v3a3 3 0 0 0 5.1 2.1M15 9.3V5a3 3 0 0 0-5.9-.6M17 16.9A7 7 0 0 1 5 12v-2m14 0v2a7 7 0 0 1-.1 1.2M12 19v4M8 23h8"/></svg>
+          <span id="remote-muted-text">Muted</span>
+        </span>
+        <span id="reconnecting" class="tag tag--warn" hidden>Reconnecting…</span>
+        <!-- Shown only when the connection is fair or poor: whose, in words. -->
+        <span id="net" class="tag net" data-bars="0" hidden>
+          <span class="net__bars" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span id="net-words"></span>
+        </span>
+        <span class="topbar__spacer"></span>
+        <button id="show-self" class="chip" type="button" hidden>Show my preview</button>
+      </div>
+
+      <!-- My own camera: a small picture over their camera, or in the strip
+           beside a shared screen. Moved between the two by call-window.js. -->
+      <div id="self-tile" class="tile tile--self tile--pip" hidden>
+        <video id="local-cam" autoplay playsinline muted></video>
+        <span class="tile__label">You</span>
+        <button id="hide-self" class="tile__btn" type="button" title="Hide your own preview (they still see you)">Hide</button>
+      </div>
+
+      <div id="note" class="note" hidden></div>
+    </main>
+
+    <!-- Beside a shared screen (below it when the window is narrow): the
+         camera pictures, so they never cover what is being shared. -->
+    <aside id="strip" class="strip" hidden>
+      <div id="remote-tile" class="tile" hidden>
+        <video id="remote-cam-small" autoplay playsinline muted></video>
+        <span id="remote-tile-label" class="tile__label"></span>
+      </div>
+    </aside>
+    </div>
+
+    <audio id="remote-audio" autoplay></audio>
+
+    <footer class="controls">
+      <!-- Ringing in -->
+      <div class="controls__row" data-for="incoming-ringing">
+        <button id="answer" class="ctl ctl--go" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.8.7a2 2 0 0 1 1.7 2z"/></svg>
+          <span>Answer</span>
+        </button>
+        <button id="answer-video" class="ctl ctl--go" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg>
+          <span>Answer with video</span>
+        </button>
+        <button id="decline" class="ctl ctl--stop" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path class="hangup" d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.8.7a2 2 0 0 1 1.7 2z"/></svg>
+          <span>Decline</span>
+        </button>
+      </div>
+
+      <!-- Ringing out -->
+      <div class="controls__row" data-for="outgoing-ringing">
+        <button id="cancel" class="ctl ctl--stop" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path class="hangup" d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.8.7a2 2 0 0 1 1.7 2z"/></svg>
+          <span>Cancel</span>
+        </button>
+      </div>
+
+      <!-- In the call (connecting too) -->
+      <div class="controls__row" data-for="call">
+        <button id="mute" class="ctl" type="button" aria-pressed="false">
+          <svg class="icon-on" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3zM19 10v2a7 7 0 0 1-14 0v-2M12 19v4M8 23h8"/></svg>
+          <svg class="icon-off" viewBox="0 0 24 24" aria-hidden="true"><path d="M1 1l22 22M9 9v3a3 3 0 0 0 5.1 2.1M15 9.3V5a3 3 0 0 0-5.9-.6M17 16.9A7 7 0 0 1 5 12v-2m14 0v2a7 7 0 0 1-.1 1.2M12 19v4M8 23h8"/></svg>
+          <span id="mute-label">Mute</span>
+        </button>
+        <button id="camera" class="ctl" type="button" aria-pressed="false">
+          <svg class="icon-on" viewBox="0 0 24 24" aria-hidden="true"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg>
+          <svg class="icon-off" viewBox="0 0 24 24" aria-hidden="true"><path d="M1 1l22 22M16 16v1a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2m5.7 0H14a2 2 0 0 1 2 2v3.3l1 1L23 7v10"/></svg>
+          <span id="camera-label">Camera on</span>
+        </button>
+        <button id="share" class="ctl" type="button" aria-pressed="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+          <span id="share-label">Share screen</span>
+        </button>
+        <button id="settings-btn" class="ctl" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg>
+          <span>Settings</span>
+        </button>
+        <button id="hangup" class="ctl ctl--stop" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path class="hangup" d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.8.7a2 2 0 0 1 1.7 2z"/></svg>
+          <span>Hang up</span>
+        </button>
+      </div>
+
+      <!-- Checking devices, no call -->
+      <div class="controls__row" data-for="device-test">
+        <button id="test-done" class="ctl" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg>
+          <span>Done</span>
+        </button>
+      </div>
+
+      <!-- Ended -->
+      <div class="controls__row" data-for="ended">
+        <button id="open-chat" class="ctl" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          <span>Open chat</span>
+        </button>
+        <button id="close" class="ctl" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
+          <span>Close</span>
+        </button>
+      </div>
+    </footer>
+
+    <!-- Share picker: screens and windows, with pictures. -->
+    <section id="picker" class="sheet" hidden aria-label="Choose what to share">
+      <header class="sheet__head">
+        <h2>Choose what to share</h2>
+        <button id="picker-close" class="sheet__x" type="button" aria-label="Close">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </header>
+      <p id="picker-note" class="sheet__note" hidden></p>
+      <h3 class="sheet__sub">Screens</h3>
+      <div id="picker-screens" class="sources"></div>
+      <h3 class="sheet__sub">Windows</h3>
+      <div id="picker-windows" class="sources"></div>
+      <p class="sheet__hint">Computer sound is not shared.</p>
+    </section>
+
+    <!-- Settings: microphone, speaker, camera, each with a check. Also the
+         whole window for "Check microphone and camera" before a call. -->
+    <section id="settings" class="sheet sheet--narrow" hidden aria-label="Call settings">
+      <header class="sheet__head">
+        <h2 id="settings-title">Settings</h2>
+        <button id="settings-close" class="sheet__x" type="button" aria-label="Close">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </header>
+      <label class="field">
+        <span class="field__label">Microphone</span>
+        <select id="pick-mic" class="field__select"></select>
+      </label>
+      <div class="meter" aria-label="Microphone level"><div id="mic-level" class="meter__bar"></div></div>
+      <p id="mic-status" class="field__status">Speak and the bar moves.</p>
+      <label class="field">
+        <span class="field__label">Speaker</span>
+        <select id="pick-speaker" class="field__select"></select>
+      </label>
+      <button id="test-sound" class="field__btn" type="button">
+        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M11 5L6 9H2v6h4l5 4V5zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></svg>
+        <span>Play test sound</span>
+      </button>
+      <p id="speaker-status" class="field__status" hidden></p>
+      <label class="field">
+        <span class="field__label">Camera</span>
+        <select id="pick-camera" class="field__select"></select>
+      </label>
+      <video id="cam-preview" class="preview" autoplay playsinline muted hidden></video>
+      <p id="cam-status" class="field__status" hidden></p>
+      <p id="settings-note" class="sheet__note" hidden></p>
+      <p class="sheet__hint">Your choice is remembered for next time.</p>
+    </section>
+
+    <script src="call-rules.js"></script>
+    <script src="call-window.js"></script>
+  </body>
+</html>

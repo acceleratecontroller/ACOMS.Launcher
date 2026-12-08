@@ -189,6 +189,84 @@ Links in a message are clickable, and a link to an ACOMS portal opens in that
 portal's window like any other cross-portal link — paste a job's address to
 point someone at it.
 
+## Calls
+
+In a one-to-one conversation the two buttons at the top right ring the other
+person: the phone is a voice call, the camera a video call. Their Launcher
+rings with Answer, Answer with video and Decline, in front of everything, even
+when chat is closed. If you have two computers, both ring and you talk on the
+one you answer.
+
+In a call: **Mute**, **Camera on / off**, **Share screen** (pick a whole screen
+or one window from the pictures; **Stop sharing** is always there while you
+share), **Settings** (which microphone, speaker and camera; remembered for next
+time) and **Hang up**. A voice call can turn the camera on part way through and
+a video call can turn it off. Their shared screen takes the big picture, with
+the camera pictures in a strip beside it (below it in a narrow window), so
+nothing covers what they share. **Hide** on your own picture takes it away
+(they still see you); **Show my preview** brings it back. Computer sound is
+not shared.
+
+**Check microphone and camera** (under your name in chat, and in a call's
+Settings) shows a level bar that moves when you speak, plays a test sound on
+the speaker you pick, and shows your camera, with plain words if one is
+missing or blocked. If nothing is picked the computer's default is used, and
+the call follows it when you plug a headset in. A Bluetooth headset's
+"Hands-Free" microphone gets a tip: it makes everything sound like an old
+phone.
+
+When the connection is weak a small set of bars says whose it is ("Your
+connection is weak" or "JD's connection is weak"). Voice comes first: on a
+starved connection your camera pauses by itself (turn it back on when it is
+better), and while your call window is minimised the other side stops
+sending you pictures.
+
+Every call leaves a line in the conversation: "Voice call, 12 min", "Missed
+video call". A call you missed also pops up, with **Call back** on the line.
+Someone offline can still be rung: it rings for 45 seconds and leaves them a
+missed call.
+
+**The other person needs Launcher 1.0.57 or later.** Until they update, the
+buttons are greyed out and say so when you point at them.
+
+**First call on a Mac:** macOS asks once whether ACOMS Launcher may use the
+microphone, and once for the camera. Screen sharing can only be allowed in
+System Settings, Privacy & Security, Screen Recording: switch ACOMS Launcher
+on there, then quit and reopen the Launcher. The call window says this when it
+is needed. If the microphone is refused or there isn't one, you can still
+listen.
+
+**"Could not connect"** means the two computers could not reach each other on
+the networks they are on (some work, hotel and phone networks block it). The
+voice and video go straight between the two Launchers, and ACOMS.Controller only
+carries the ringing; the cure for those networks is a relay server (Cloudflare's)
+that is not switched on yet. Please report it when you see it, with where you
+both were. A small **Direct** or **Relayed** label in the call says which way
+the call went.
+
+The screen stays awake during a call. Closing the call window hangs up, and
+quitting the Launcher mid-call ends the call properly first. An update that
+is ready waits until the call ends, then installs.
+
+**Windows Firewall** may ask "Do you want to allow public and private networks
+to access this app?" the first time a computer makes or takes a call: the
+call opens network ports for a direct connection. Allow needs an
+administrator. Cancel blocks incoming connections to the Launcher only; calls
+are expected to still connect (each side's outgoing traffic is allowed, and the
+relay, once switched on, needs only outgoing traffic), but this has not yet
+been tried between two real PCs.
+
+For developers: `node scripts/call-smoke.js` runs two Launchers from source on
+one PC with Chromium's fake camera and microphone, against the fake Controller
+(`test/fake-controller.js`) or, with `CALL_SERVER=controller`, ACOMS.Controller's
+real call routes (its `npm run calls:dev`). It proves a full call (ring, answer,
+camera, screen share, mute, look away, hang up, quality numbers), decline,
+cancel, missed, busy, quitting mid-call and the device check; with a local relay
+(node-turn) it proves relayed calls, "Could not connect" and recovery after the
+relay drops (fake Controller only). It does not prove two computers on
+different networks, Cloudflare's relay, macOS permissions, or real headsets and
+cameras.
+
 ## Tasks
 
 ACOMS.Controller's Task Manager as a window of the launcher's own, so it opens

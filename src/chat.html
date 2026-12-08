@@ -17,6 +17,11 @@
       <header class="side__header">
         <h1>Chat</h1>
         <p id="me" class="side__me"></p>
+        <!-- Calls (1.0.57): try the microphone, speaker and camera before a call. -->
+        <button id="check-devices" class="side__check" type="button" title="Try your microphone, speaker and camera before a call">
+          <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3zM19 10v2a7 7 0 0 1-14 0v-2M12 19v4M8 23h8"/></svg>
+          <span>Check microphone and camera</span>
+        </button>
         <div class="search">
           <input
             id="search"
@@ -84,6 +89,7 @@
     <script src="chat-task-parse.js"></script>
     <script src="chat-files-rules.js"></script>
     <script src="job-folder-rules.js"></script>
+    <script src="call-rules.js"></script>
     <script src="chat-window.js"></script>
   </body>
 </html>

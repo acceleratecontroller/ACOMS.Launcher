@@ -231,3 +231,16 @@ test('merging drops duplicates and keeps oldest first', () => {
     assert.match(t.body, /1 unread message from The Void/);
   });
 }
+
+// ── Calls (1.0.57) ─────────────────────────────────────────────────────────
+
+test('a call line never raises a message pop-up; it is handed to calls instead', () => {
+  const callLine = msg({ id: 'm9', kind: 'call', body: 'Missed voice call', payload: { call: { id: 'k1', outcome: 'missed' } } });
+  const decision = decideMessageToasts({ incoming: [msg(), callLine], handledIds: new Set() });
+  assert.deepStrictEqual(decision.toast.map((m) => m.id), ['m1']);
+  assert.deepStrictEqual(decision.calls.map((m) => m.id), ['m9']);
+  assert.deepStrictEqual(decision.handled, ['m1', 'm9']);
+  // Even with the window focused, calls still get to see it (a missed call).
+  const focused = decideMessageToasts({ incoming: [callLine], handledIds: new Set(), windowFocused: true });
+  assert.deepStrictEqual(focused.calls.map((m) => m.id), ['m9']);
+});
