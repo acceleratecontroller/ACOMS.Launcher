@@ -175,14 +175,79 @@ function renderWords() {
 // I have their sound off, and when there is no call.
 function levelOf(p) {
   let level = 0;
-  if (view && view.state === 'active' && p.lanes && !p.closed && !p.remote.mute && !p.silenced) {
+  if (view && view.state === 'active' && p.lanes && !p.closed) {
     try {
       for (const src of p.lanes.audio.receiver.getSynchronizationSources()) level = Math.max(level, src.audioLevel || 0);
     } catch {
       level = 0;
     }
   }
-  return level;
+  heardCheck(p, level);
+  // The line stays flat for someone muted, or whose sound I have turned off.
+  return p.remote.mute || p.silenced ? 0 : level;
+}
+
+// ── Is any sound getting through? ──────────────────────────────────────────
+// (Dion and Warrick, 2026-12-09: one could hear, the other could not, and
+// nothing said which end.) A call that connects but carries no sound one way
+// is said in words on both screens: here "nothing heard from them yet", there
+// "your microphone has not picked up any sound yet". Each is said once, 15
+// seconds in, and only until the first sound: a person who is simply quiet
+// later in the call is not a fault.
+const SOUND_WAIT_MS = 15000;
+const sound = { micEnergy: 0, micHeard: false, micWarned: false, sinkError: '' };
+
+function heardCheck(p, level) {
+  if (level > 0.004) {
+    if (!p.heard && p.heardWarned) {
+      p.heardWarned = false;
+      if (!isGroup()) showNote('');
+      renderStage();
+    }
+    p.heard = true;
+    return;
+  }
+  if (p.heard || p.heardWarned || !p.connectedAt || p.remote.mute) return;
+  if (Date.now() - p.connectedAt < SOUND_WAIT_MS) return;
+  p.heardWarned = true;
+  const first = R.firstName(p.name);
+  if (isGroup()) renderStage();
+  else showNote(`Nothing has been heard from ${first} yet. If ${first} is talking, their microphone is not picking it up: ask them to open Settings in the call and check it.`, 0);
+}
+
+// My own microphone, from what is being sent on a connection.
+function micCheck(reports, peer) {
+  const src = reports.find((r) => r && r.type === 'media-source' && r.kind === 'audio');
+  if (src && Number.isFinite(src.totalAudioEnergy)) sound.micEnergy = Math.max(sound.micEnergy, src.totalAudioEnergy);
+  if (sound.micEnergy > 1e-6) {
+    if (sound.micWarned && !sound.micHeard) showNote('');
+    sound.micHeard = true;
+    return;
+  }
+  if (sound.micHeard || sound.micWarned || muted || noMic || !peer.connectedAt) return;
+  if (Date.now() - peer.connectedAt < SOUND_WAIT_MS) return;
+  sound.micWarned = true;
+  showNote('Your microphone has not picked up any sound yet. If you have been talking, open Settings and choose another microphone.', 0);
+}
+
+function deviceLabel(kind, id) {
+  const d = allDevices.find((x) => x.kind === kind && x.deviceId === (id || 'default'));
+  return (d && d.label) || (id ? 'chosen device' : 'default');
+}
+
+// What the end-of-call record keeps about sound, so "could not hear" can be
+// told apart afterwards: did my microphone pick anything up, did anything
+// arrive from them, was it being played, and on which devices.
+function soundFacts() {
+  const list = [...peers.values()];
+  const playing = list.filter((p) => p.audioEl && p.audioEl.srcObject);
+  return {
+    micHeard: sound.micHeard ? 'yes' : noMic ? 'no mic' : 'no',
+    theirsHeard: list.length === 0 ? 'none' : list.every((p) => p.heard) ? 'yes' : list.some((p) => p.heard) ? 'some' : 'no',
+    playing: playing.length === 0 ? 'none' : playing.every((p) => !p.audioEl.paused) ? 'yes' : 'paused',
+    micLabel: micTrack ? micTrack.label || 'unnamed' : 'none',
+    spkLabel: sound.sinkError ? `failed: ${sound.sinkError}` : deviceLabel('audiooutput', speakerId)
+  };
 }
 
 const levelWidth = (level) => `${Math.min(100, Math.round(Math.sqrt(level) * 130))}%`;
@@ -482,7 +547,9 @@ async function applySpeaker(id) {
     if (typeof audio.setSinkId !== 'function') continue;
     try {
       await audio.setSinkId(speakerId);
-    } catch {
+      sound.sinkError = '';
+    } catch (err) {
+      sound.sinkError = (err && err.name) || 'error';
       speakerId = '';
       await audio.setSinkId('').catch(() => {});
     }
@@ -962,6 +1029,9 @@ function makePeer({ id, name, session, role }) {
     protoSent: false,
     theyWatch: { cam: true, screen: true }, // are they looking?
     talking: false,
+    connectedAt: null,
+    heard: false, // any sound has arrived from them
+    heardWarned: false,
     timers: { connect: null, disconnect: null, recover: null, ask: null },
     audioEl: null,
     camStream: null,
@@ -1085,6 +1155,7 @@ function attachRemote(p) {
   }
   p.audioEl.srcObject = new MediaStream([t.audio]);
   p.audioEl.muted = p.silenced;
+  p.audioEl.play().catch(() => {});
   applySpeaker(speakerId);
   renderStage();
 }
@@ -1175,6 +1246,7 @@ function drawTile(p) {
   } else {
     if (p.remote.share) words.push('Sharing their screen');
     if (p.remote.mute) words.push('Muted');
+    else if (p.heardWarned && !p.heard) words.push('Nothing heard from them yet');
     if (p.silenced) words.push('Sound off for you');
     if (p.remote.deaf) words.push('Has your sound off');
   }
@@ -1372,7 +1444,8 @@ async function sampleQuality() {
     renderStage();
   }
   if (sample.audioCodec === 'red') red = 'in use';
-  Call.stats({ route, quality: R.summariseQuality(samples) });
+  micCheck(reports, peer);
+  Call.stats({ route, quality: { ...R.summariseQuality(samples), ...soundFacts() } });
   if (isGroup()) return;
   // My own connection, and tell them.
   const level = R.recentLevel(samples);
@@ -1743,6 +1816,7 @@ async function onIceState(p) {
     if (!route || p === peers.values().next().value) route = p.route;
     if (!p.connectedOnce) {
       p.connectedOnce = true;
+      p.connectedAt = Date.now();
       clearTimeout(p.timers.connect);
       if (!connectedOnce) {
         // The first connection of the call.
@@ -2022,6 +2096,7 @@ async function autotestReport() {
   const silenced = Boolean(main && main.silenced);
   const out = {
     group: isGroup(),
+    sound: { ...soundFacts(), micWarned: sound.micWarned },
     peers: await Promise.all([...peers.values()].map(peerReport)),
     grid: { shown: !$('grid').hidden, n: $('grid').dataset.n || '0', inStrip: $('grid').parentNode === $('strip') },
     screenShown: !$('remote-screen').hidden,

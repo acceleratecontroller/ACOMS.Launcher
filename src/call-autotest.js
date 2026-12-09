@@ -206,6 +206,11 @@ function start({ role, chat, calls, openChat }) {
       remoteAudioLive: Boolean(c.audio && c.audio.trackState === 'live' && c.audio.bytesReceived > 0),
       remoteCameraFrames: Boolean(c.camera && c.camera.framesDecoded > 0)
     };
+    // Sound both ways, and being played: what "I could not hear them" turns
+    // on. Only in the full call, which runs long enough to have measured it.
+    if (scenario === 'full') {
+      out.soundThrough = Boolean(c.sound && c.sound.micHeard === 'yes' && c.sound.theirsHeard === 'yes' && c.sound.playing === 'yes' && !c.sound.micWarned);
+    }
     if (screen) out.remoteScreenFrames = Boolean(c.screen && c.screen.framesDecoded > 0);
     return out;
   }
