@@ -2189,6 +2189,71 @@ async function manageRoom(roomId) {
   foot.append(archive, el('span', 'room-dialog__spacer'), button('Close', 'room-btn', closeRoomDialog), save);
 }
 
+// -- Copy from the thread ---------------------------------------------------
+// Highlight text in the thread and it is on the clipboard already, ready to
+// paste; double-click a message and all of its words are (Dion, 2026-12-10).
+// Both are caught on the thread itself, not per bubble, so a redraw between
+// the two clicks doesn't lose the double-click.
+
+let copiedTimer = null;
+function showCopied(words, x, y) {
+  let tag = document.getElementById('copied');
+  if (!tag) {
+    tag = el('div', 'copied');
+    tag.id = 'copied';
+    tag.setAttribute('role', 'status');
+    document.body.append(tag);
+  }
+  tag.textContent = words;
+  // Just above the pointer, kept inside the window.
+  tag.style.left = `${Math.max(8, Math.min(x + 12, window.innerWidth - 150))}px`;
+  tag.style.top = `${Math.max(8, y - 34)}px`;
+  tag.classList.remove('copied--on');
+  void tag.offsetWidth; // restart the fade
+  tag.classList.add('copied--on');
+  clearTimeout(copiedTimer);
+  copiedTimer = setTimeout(() => tag.classList.remove('copied--on'), 1300);
+}
+
+async function copyFromThread(text, words, event) {
+  const x = event.clientX;
+  const y = event.clientY;
+  const ok = await window.acomsChat.copyText(text);
+  if (ok) showCopied(words, x, y);
+}
+
+// The drag can end anywhere, so listen on the page; the selection only counts
+// when it started in the thread and is not in a box being typed in.
+document.addEventListener('mouseup', (event) => {
+  if (event.button !== 0) return;
+  // The browser settles the selection after mouseup (a click on highlighted
+  // text clears it), so look once it has.
+  setTimeout(() => {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !messagesEl.contains(sel.anchorNode)) return;
+    const from = sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement;
+    if (from && from.closest('textarea, input')) return;
+    const text = window.acomsChatCopy.selectionText(sel.toString());
+    if (text) copyFromThread(text, 'Copied', event);
+  }, 0);
+});
+
+messagesEl.addEventListener('dblclick', (event) => {
+  if (event.target.closest('a, button, textarea, input')) return;
+  const node = event.target.closest('.msg');
+  if (!node) return;
+  let message = null;
+  for (const m of drawnById.values()) {
+    if (String(m.id) === node.dataset.id) message = m;
+  }
+  const text = window.acomsChatCopy.messageText(message);
+  if (!text) return;
+  // The double-click highlighted one word; the whole message is what is
+  // copied, so don't leave one word looking like the answer.
+  window.getSelection().removeAllRanges();
+  copyFromThread(text, 'Message copied', event);
+});
+
 async function init() {
   document.getElementById('check-devices').addEventListener('click', () => window.acomsChat.checkDevices());
   state = await window.acomsChat.getState();
