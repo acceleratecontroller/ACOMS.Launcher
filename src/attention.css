@@ -66,31 +66,44 @@ body {
   border-radius: 50%;
   background: radial-gradient(
     circle,
-    rgba(255, 150, 40, 0.55) 0%,
-    rgba(255, 140, 35, 0.4) 18%,
-    rgba(255, 130, 30, 0.24) 36%,
-    rgba(255, 120, 30, 0.11) 54%,
-    rgba(255, 120, 30, 0.03) 72%,
-    rgba(255, 120, 30, 0) 86%
+    rgba(255, 150, 40, 0.5) 0%,
+    rgba(255, 142, 36, 0.36) 15%,
+    rgba(255, 134, 32, 0.22) 30%,
+    rgba(255, 128, 30, 0.12) 45%,
+    rgba(255, 124, 30, 0.05) 60%,
+    rgba(255, 120, 30, 0.015) 75%,
+    rgba(255, 120, 30, 0) 90%
   );
   mix-blend-mode: plus-lighter;
   animation: glow 2.4s ease-in-out infinite;
 }
 
+/* Ripples off the dot: the dot's own diamond, glowing, growing and fading.
+   Light added to what is behind (like the glow), three of them a beat apart.
+   Centred on the dot: (187, 327) in the window. */
 .ring {
   position: absolute;
-  left: 172px;
-  top: 300px;
-  width: 56px;
-  height: 56px;
-  border: 2px solid var(--accent);
-  border-radius: 50%;
+  left: 161px;
+  top: 301px;
+  width: 52px;
+  height: 52px;
+  border: 2px solid rgba(255, 190, 100, 0.95);
+  border-radius: 11px;
+  box-shadow:
+    0 0 16px rgba(255, 150, 40, 0.7),
+    inset 0 0 12px rgba(255, 150, 40, 0.45);
+  mix-blend-mode: plus-lighter;
   opacity: 0;
-  animation: ring 2.4s ease-out infinite;
+  transform: rotate(45deg) scale(0.9);
+  animation: ring 2.7s cubic-bezier(0.16, 0.6, 0.3, 1) infinite;
 }
 
 .ring--late {
-  animation-delay: 0.45s;
+  animation-delay: 0.55s;
+}
+
+.ring--last {
+  animation-delay: 1.1s;
 }
 
 /* The mark and the name are one button: clicking either opens the chat. */
@@ -248,14 +261,17 @@ body {
 
 @keyframes ring {
   0% {
-    transform: scale(0.3);
+    transform: rotate(45deg) scale(0.9);
     opacity: 0;
   }
-  12% {
-    opacity: 0.8;
+  10% {
+    opacity: 0.9;
+  }
+  60% {
+    opacity: 0.25;
   }
   100% {
-    transform: scale(4);
+    transform: rotate(45deg) scale(3.6);
     opacity: 0;
   }
 }
