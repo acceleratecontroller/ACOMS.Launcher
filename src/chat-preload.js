@@ -65,6 +65,10 @@ contextBridge.exposeInMainWorld('acomsChat', {
   viewImage: (file) => ipcRenderer.invoke('chat:view-image', file),
   saveFile: (file) => ipcRenderer.invoke('chat:save-file', file),
 
+  // Put plain text on the clipboard (1.0.61): what was highlighted in the
+  // thread, or a double-clicked message. Resolves to true when it was copied.
+  copyText: (text) => ipcRenderer.invoke('chat:copy-text', text),
+
   // Files copied in Explorer, for a Ctrl+V the paste event didn't carry.
   clipboardFiles: () => ipcRenderer.invoke('chat:clipboard-files'),
   readClipboardFile: (path) => ipcRenderer.invoke('chat:read-clipboard-file', path),

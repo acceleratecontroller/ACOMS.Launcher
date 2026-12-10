@@ -723,6 +723,27 @@ body {
   color: var(--text);
 }
 
+/* Highlighted text or a double-clicked message went to the clipboard: a small
+   tag by the pointer says so, then fades. */
+.copied {
+  position: fixed;
+  z-index: 50;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card-hover);
+  color: var(--text);
+  font-size: 12px;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.35s ease-out;
+}
+.copied--on {
+  opacity: 1;
+  transition: none;
+}
+
 /* A search result opened: the message flashes once. */
 .msg--flash {
   animation: flash 1.6s ease-out;

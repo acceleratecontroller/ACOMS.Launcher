@@ -161,6 +161,11 @@ runs the launcher is listed down the left with a green dot when they are
 online, and you message them one to one. A number on the button (and in the
 tray tooltip) is how many messages you haven't read.
 
+**Copying** (1.0.61): highlight any text in a conversation and it is copied
+straight away, ready to paste with Ctrl+V somewhere else. Double-click a
+message to copy all of its words. A small "Copied" tag by the pointer says it
+worked. Right-click and Copy still work as before.
+
 When someone writes to you a notification pops up; clicking it opens the chat
 at that conversation. Messages left while your launcher was closed are summed
 up in one notification when it next starts. The conversation you are actually

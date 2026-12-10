@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, ipcMain, nativeImage, shell, screen, Tray, Menu, net } = require('electron');
+const { app, BrowserWindow, ipcMain, nativeImage, shell, screen, Tray, Menu, net, clipboard } = require('electron');
 const path = require('path');
 
 // ---------------------------------------------------------------------------
@@ -46,6 +46,7 @@ const calls = require('./calls');
 const tasks = require('./tasks');
 const leave = require('./leave');
 const chatFiles = require('./chat-files');
+const chatCopy = require('./chat-copy');
 const popup = require('./popup');
 const autostart = require('./autostart');
 const store = require('./store');
@@ -1183,6 +1184,15 @@ ipcMain.handle('chat:clipboard-files', () => chatFiles.clipboardFiles());
 ipcMain.handle('chat:read-clipboard-file', (_event, filePath) =>
   typeof filePath === 'string' ? chatFiles.readClipboardFile(filePath) : null
 );
+// Highlighted text, or a double-clicked message, from the chat thread (1.0.61).
+// Only the chat window may ask, and only for plain text.
+ipcMain.handle('chat:copy-text', (event, text) => {
+  if (!chatWindow || chatWindow.isDestroyed() || event.sender !== chatWindow.webContents) return false;
+  const words = chatCopy.selectionText(text);
+  if (!words) return false;
+  clipboard.writeText(words);
+  return true;
+});
 ipcMain.handle('chat:retry', () => chat.pollNow());
 // Calls (calls.js). Only the person's id and voice-or-video come from the
 // window; who they are and whether they can be called is checked there.
