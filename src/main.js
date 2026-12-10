@@ -48,6 +48,7 @@ const leave = require('./leave');
 const chatFiles = require('./chat-files');
 const chatCopy = require('./chat-copy');
 const popup = require('./popup');
+const attention = require('./attention');
 const autostart = require('./autostart');
 const store = require('./store');
 const contextMenu = require('./context-menu');
@@ -1147,6 +1148,8 @@ ipcMain.handle('chat:send', (_event, text, files, opts) =>
   chat.send(text, cleanOutgoingFiles(files), opts && typeof opts === 'object' ? opts : {})
 );
 ipcMain.handle('chat:close-question', (_event, id) => chat.closeQuestion(id));
+// The ! in a one-to-one chat: ask the person on screen for their attention.
+ipcMain.handle('chat:attention', () => chat.sendAttention());
 // Rooms (2026-10-07). The server decides who may make or manage one; these
 // only pass the window's answers on, as plain values.
 const roomId = (id) => (typeof id === 'string' ? id : '');
@@ -1311,6 +1314,7 @@ if (!gotLock) {
 
     // The launcher's own pop-up cards. Set up first: everything below raises them.
     popup.init();
+    attention.init();
 
     // Poll the portals that offer a summary route and raise notifications for
     // anything new. Clicking a notification opens that portal at the record.
@@ -1449,6 +1453,7 @@ if (!gotLock) {
     notifications.dispose();
     chat.dispose();
     popup.dispose();
+    attention.dispose();
   });
 }
 

@@ -220,9 +220,71 @@ function renderHeader() {
         typing ? 'typing…' : Presence.presenceOf(person).label
       );
   headerEl.append(presenceDot(person), el('h2', 'thread__name', person.name), status, el('span', 'thread__spacer'));
+  headerEl.append(attentionButton(person));
   if (CallRules.callsOn(state.me)) {
     headerEl.append(callButton('voice', person, buttons), callButton('video', person, buttons));
   }
+}
+
+// ── The ! (1.0.62) ─────────────────────────────────────────────────────────
+// "an old school get someones attention button" (Dion, 2026-12-10). One click
+// sends it; the other person gets the big alert (attention.js). The button
+// then sits out the same 30 seconds the server enforces.
+
+const Attention = window.acomsAttention;
+const attentionSentAt = new Map(); // identityId -> when I last pressed it (ms)
+let attentionTimer = null;
+
+// The mark itself, the same shape as on the alert.
+function attentionMark(width, height) {
+  const s = svg('svg', { viewBox: '0 0 120 270', width, height, 'aria-hidden': 'true' });
+  const g = svg('g', { transform: 'skewX(-9) translate(22 0)', fill: 'currentColor' });
+  g.append(
+    svg('path', { d: 'M26 6Q27 0 33 0H93Q100 0 99 7L80 168Q79 175 72 175H52Q45 175 44 168Z' }),
+    svg('rect', { x: 40, y: 204, width: 44, height: 44, rx: 9, transform: 'rotate(45 62 226)' })
+  );
+  s.append(g);
+  return s;
+}
+
+function attentionButton(person) {
+  const btn = el('button', 'thread__call thread__call--attention');
+  btn.type = 'button';
+  btn.append(attentionMark(9, 20));
+  btn.setAttribute('aria-label', `Get ${person.name}'s attention`);
+  const wait = Attention.waitMs(attentionSentAt.get(person.identityId), Date.now());
+  if (wait > 0) {
+    btn.disabled = true;
+    btn.title = 'Sent. You can ask again in a moment.';
+    // Come back to life when the wait is over.
+    clearTimeout(attentionTimer);
+    attentionTimer = setTimeout(render, wait + 50);
+  } else {
+    btn.title = `Get ${person.name}'s attention: a big alert on their screen`;
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      attentionSentAt.set(person.identityId, Date.now());
+      const res = await window.acomsChat.attention();
+      if (!res || !res.ok) {
+        attentionSentAt.delete(person.identityId);
+        showLocalError((res && res.error) || 'That did not send');
+      }
+      render();
+    });
+  }
+  return btn;
+}
+
+// What the ! leaves in the thread: a centred line, not a bubble.
+function renderAttentionLine(m) {
+  const meId = state.me ? state.me.identityId : null;
+  const person = activePerson();
+  const line = el('div', 'call-line call-line--attention');
+  line.dataset.id = m.id;
+  line.append(attentionMark(7, 15));
+  line.append(el('span', 'call-line__text', Attention.lineText(m, meId, person && person.name)));
+  line.append(el('span', 'call-line__time', timeOf(m.createdAt)));
+  return line;
 }
 
 // ── Calls (1.0.57) ─────────────────────────────────────────────────────────
@@ -448,6 +510,7 @@ let flashedId = null;
 
 function renderMessage(m, readAt) {
   if (m.kind === 'call' && !m.deletedAt) return renderCallLine(m);
+  if (Attention.isAttention(m)) return renderAttentionLine(m);
   const mine = state.me && m.senderId === state.me.identityId;
   const bubble = el('div', `msg${mine ? ' msg--mine' : ''}`);
   bubble.dataset.id = m.id;

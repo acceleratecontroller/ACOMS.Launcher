@@ -26,6 +26,8 @@ const popup = require('./popup');
 const chatFiles = require('./chat-files');
 const { jobLinkBaseFor } = require('./chat-links');
 const questions = require('./chat-questions');
+const attention = require('./attention');
+const attentionRules = require('./attention-rules');
 const {
   pollIntervalMs,
   decideMessageToasts,
@@ -331,6 +333,17 @@ async function poll() {
       });
       rememberHandled(decision.handled);
       toast(messageToastText(decision.toast));
+      // Someone pressed the ! for me: the big alert, one per person.
+      for (const m of decision.attention) {
+        attention.show({
+          key: m.senderId,
+          name: m.senderName || 'Someone',
+          time: new Date(m.createdAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }),
+          onOpen: () => {
+            if (openChatWindow) openChatWindow(m.conversationId);
+          }
+        });
+      }
       // A call line never pops up as a message; a missed call has its own card.
       for (const m of decision.calls) {
         try {
@@ -508,6 +521,41 @@ async function send(text, files, opts = {}) {
   }
   emit();
   pollNow(); // pick the new conversation / ordering up straight away
+  return { ok: true };
+}
+
+// The ! in a one-to-one chat (attention-rules.js): asks the person on screen
+// for their attention. Resolves to { ok, error? }.
+async function sendAttention() {
+  const target = active;
+  if (!target) return { ok: false, error: 'Pick someone first' };
+  const conv = target.conversationId ? conversations.find((c) => c.id === target.conversationId) : null;
+  if (conv && conv.room) return { ok: false, error: 'Only in a one-to-one chat' };
+
+  const res = await request('/api/chat/messages', {
+    method: 'POST',
+    body: {
+      ...(target.conversationId
+        ? { conversationId: target.conversationId }
+        : { toIdentityId: target.toIdentityId }),
+      body: attentionRules.BODY,
+      kind: attentionRules.KIND
+    }
+  });
+  if (!res.ok) {
+    return {
+      ok: false,
+      error: res.state === 'signIn' ? 'Sign in to ACOMS.Controller to send' : res.message || 'That did not send'
+    };
+  }
+  const message = res.data;
+  rememberHandled([message.id]);
+  if (active === target) {
+    active = { conversationId: message.conversationId };
+    activeMessages = mergeMessages(activeMessages, [message]);
+  }
+  emit();
+  pollNow();
   return { ok: true };
 }
 
@@ -764,6 +812,7 @@ module.exports = {
   selectConversation,
   selectPerson,
   send,
+  sendAttention,
   editMessage,
   deleteMessage,
   closeQuestion,

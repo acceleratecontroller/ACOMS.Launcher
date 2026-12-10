@@ -1,6 +1,7 @@
 'use strict';
 
 const { previewText } = require('./chat-files-rules');
+const attention = require('./attention-rules');
 
 // ---------------------------------------------------------------------------
 // Chat rules
@@ -71,6 +72,7 @@ function roomToasts(m, conversations, meId) {
 function decideMessageToasts({
   incoming = [],
   handledIds = new Set(),
+  activeConversationId = null,
   windowFocused = false,
   conversations = [],
   meId = null
@@ -82,9 +84,17 @@ function decideMessageToasts({
   // ones handed back in `calls` are for calls.js, which pops up a missed call
   // (and only that) with a card of its own.
   const calls = fresh.filter((m) => m.kind === 'call');
-  const words = fresh.filter((m) => m.kind !== 'call');
+  // Someone pressed the ! (attention-rules.js): never an ordinary card. The
+  // ones handed back in `attention` get the big alert, unless I am looking
+  // at that very conversation.
+  const words = fresh.filter((m) => m.kind !== 'call' && !attention.isAttention(m));
   const toast = windowFocused ? [] : words.filter((m) => roomToasts(m, conversations, meId));
-  return { toast, handled, calls };
+  const alerts = attention.alertsFor({
+    fresh,
+    meId,
+    watchingConversationId: windowFocused ? activeConversationId : null
+  });
+  return { toast, handled, calls, attention: alerts };
 }
 
 // What a conversation adds to the unread total and the tray: a DM or an

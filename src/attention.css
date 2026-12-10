@@ -1,0 +1,317 @@
+/* The attention alert: no card, just the mark floating on the screen in its
+   own glow, with the name hanging off its side. The window is transparent and
+   exactly ALERT_WIDTH x ALERT_HEIGHT (attention-rules.js): the numbers here and
+   there have to agree. A soft dark shade behind keeps the name readable over a
+   white spreadsheet as well as a dark desktop. */
+:root {
+  --text: #ffffff;
+  --words: #e6ebf0;
+  --muted: #b9c3ce;
+  --accent: #ff9f1c;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  font: 15px/1.4 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  color: var(--text);
+  user-select: none;
+}
+
+.alert {
+  position: relative;
+  width: 760px; /* ALERT_WIDTH */
+  height: 440px; /* ALERT_HEIGHT */
+}
+
+.alert[hidden] {
+  display: none;
+}
+
+/* Behind it all, a neutral shade so the name reads over a white spreadsheet
+   as well as a dark desktop. One colour only, eased out over many stops so
+   there is no visible edge and nothing muddy. */
+.shade {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    ellipse 50% 50% at 50% 50%,
+    rgba(10, 12, 16, 0.88) 0%,
+    rgba(10, 12, 16, 0.86) 28%,
+    rgba(10, 12, 16, 0.76) 44%,
+    rgba(10, 12, 16, 0.58) 57%,
+    rgba(10, 12, 16, 0.38) 68%,
+    rgba(10, 12, 16, 0.2) 78%,
+    rgba(10, 12, 16, 0.08) 88%,
+    rgba(10, 12, 16, 0.02) 95%,
+    rgba(10, 12, 16, 0) 100%
+  );
+}
+
+/* The light the mark gives off: added to what is behind it (never mixed into
+   the shade, which is what turns orange brown), tight around the mark. */
+.glow {
+  position: absolute;
+  left: 60px;
+  top: 70px;
+  width: 300px;
+  height: 300px;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    rgba(255, 150, 40, 0.55) 0%,
+    rgba(255, 140, 35, 0.4) 18%,
+    rgba(255, 130, 30, 0.24) 36%,
+    rgba(255, 120, 30, 0.11) 54%,
+    rgba(255, 120, 30, 0.03) 72%,
+    rgba(255, 120, 30, 0) 86%
+  );
+  mix-blend-mode: plus-lighter;
+  animation: glow 2.4s ease-in-out infinite;
+}
+
+.ring {
+  position: absolute;
+  left: 172px;
+  top: 300px;
+  width: 56px;
+  height: 56px;
+  border: 2px solid var(--accent);
+  border-radius: 50%;
+  opacity: 0;
+  animation: ring 2.4s ease-out infinite;
+}
+
+.ring--late {
+  animation-delay: 0.45s;
+}
+
+/* The mark and the name are one button: clicking either opens the chat. */
+.hit {
+  position: absolute;
+  left: 130px;
+  top: 60px;
+  display: flex;
+  align-items: center;
+  gap: 26px;
+  max-width: 600px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.mark {
+  flex: none;
+  transform-origin: 50% 92%;
+  /* Never quite still: a short buzz every few seconds until it is dealt with. */
+  animation: buzz 3.2s ease-in-out 2.2s infinite;
+  filter: drop-shadow(0 0 10px rgba(255, 160, 50, 0.55)) drop-shadow(0 8px 12px rgba(0, 0, 0, 0.45));
+}
+
+.hit:hover .mark {
+  filter: drop-shadow(0 0 18px rgba(255, 180, 80, 0.85)) drop-shadow(0 8px 12px rgba(0, 0, 0, 0.45));
+}
+
+.who {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 30px;
+}
+
+.who__name {
+  font-family: 'Segoe UI Black', 'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+  font-size: 92px;
+  font-weight: 800;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.55);
+}
+
+.who__name--m {
+  font-size: 66px;
+}
+
+.who__name--s {
+  font-size: 46px;
+}
+
+.who__words {
+  margin-top: 2px;
+  color: var(--words);
+  font-size: 24px;
+  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.8);
+}
+
+.who__hint {
+  display: flex;
+  gap: 12px;
+  margin-top: 14px;
+  color: var(--muted);
+  font-size: 13px;
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.9);
+}
+
+.close {
+  position: absolute;
+  right: 96px;
+  top: 92px;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 50%;
+  background: rgba(9, 11, 15, 0.6);
+  color: #ffffff;
+  cursor: pointer;
+}
+
+.close:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+/* Arriving: the whole window rises from the bottom of the screen (attention.js
+   moves it), then the lot shakes, and the name slides out from behind the
+   mark. Only a new alert does this, never a fresh window taking over from an
+   old one. */
+.alert--in .hit {
+  animation: nudge 1.5s ease-in-out 0.25s;
+}
+
+.alert--in .who {
+  animation: slide 0.55s cubic-bezier(0.2, 0.8, 0.2, 1) 0.45s both;
+}
+
+.alert--in .shade,
+.alert--in .close {
+  animation: fade 0.5s ease-out both;
+}
+
+@keyframes buzz {
+  0%,
+  78%,
+  100% {
+    transform: none;
+  }
+  80% {
+    transform: translate(-4px, 0) rotate(-5deg);
+  }
+  83% {
+    transform: translate(4px, -2px) rotate(5deg);
+  }
+  86% {
+    transform: translate(-4px, 0) rotate(-4deg);
+  }
+  89% {
+    transform: translate(4px, -1px) rotate(4deg);
+  }
+  92% {
+    transform: translate(-3px, 0) rotate(-3deg);
+  }
+  95% {
+    transform: translate(2px, 0) rotate(2deg);
+  }
+}
+
+@keyframes slide {
+  from {
+    transform: translateX(-60px);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes ring {
+  0% {
+    transform: scale(0.3);
+    opacity: 0;
+  }
+  12% {
+    opacity: 0.8;
+  }
+  100% {
+    transform: scale(4);
+    opacity: 0;
+  }
+}
+
+@keyframes glow {
+  0%,
+  100% {
+    opacity: 0.7;
+    transform: scale(0.96);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.04);
+  }
+}
+
+@keyframes nudge {
+  0%,
+  45%,
+  100% {
+    transform: none;
+  }
+  50% {
+    transform: translate(-13px, 2px) rotate(-0.8deg);
+  }
+  55% {
+    transform: translate(12px, -2px) rotate(0.8deg);
+  }
+  60% {
+    transform: translate(-9px, 1px);
+  }
+  65% {
+    transform: translate(8px, -1px);
+  }
+  71% {
+    transform: translate(-11px, 2px) rotate(-0.5deg);
+  }
+  77% {
+    transform: translate(10px, -2px) rotate(0.5deg);
+  }
+  83% {
+    transform: translate(-6px, 1px);
+  }
+  90% {
+    transform: translate(3px, 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .alert--in .hit,
+  .mark,
+  .alert--in .who,
+  .alert--in .shade,
+  .alert--in .close,
+  .glow,
+  .ring {
+    animation: none;
+  }
+}

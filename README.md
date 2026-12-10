@@ -161,6 +161,16 @@ runs the launcher is listed down the left with a green dot when they are
 online, and you message them one to one. A number on the button (and in the
 tray tooltip) is how many messages you haven't read.
 
+**The ! button** (1.0.62): at the top of a one-to-one chat, beside the call
+buttons. One click asks that person for their attention: a big orange
+exclamation mark comes up from the bottom of their screen with your name beside
+it, shakes, beeps twice, and keeps giving a short buzz until they deal with it.
+Clicking the mark or the name opens the chat; the round x dismisses it. The
+conversation keeps a line saying it was sent. The button then sits out 30
+seconds (the server enforces the same wait), and it is not offered in rooms.
+Someone on a Launcher older than 1.0.62 gets an ordinary message that says
+"Wants your attention" instead of the big alert.
+
 **Copying** (1.0.61): highlight any text in a conversation and it is copied
 straight away, ready to paste with Ctrl+V somewhere else. Double-click a
 message to copy all of its words. A small "Copied" tag by the pointer says it
