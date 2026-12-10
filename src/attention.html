@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'self'; script-src 'self';"
+    />
+    <title>ACOMS Launcher attention</title>
+    <link rel="stylesheet" href="attention.css" />
+  </head>
+  <body>
+    <div id="alert" class="alert" hidden>
+      <div class="shade"></div>
+      <div class="glow"></div>
+      <div class="ring"></div>
+      <div class="ring ring--late"></div>
+      <div class="ring ring--last"></div>
+      <button id="open" type="button" class="hit" aria-label="Open chat">
+        <svg class="mark" viewBox="0 0 120 270" width="142" height="320" aria-hidden="true">
+          <g transform="skewX(-9) translate(22 0)" fill="#ff9f1c">
+            <path d="M26 6Q27 0 33 0H93Q100 0 99 7L80 168Q79 175 72 175H52Q45 175 44 168Z" />
+            <rect x="40" y="204" width="44" height="44" rx="9" transform="rotate(45 62 226)" />
+          </g>
+        </svg>
+        <span class="who">
+          <span id="name" class="who__name"></span>
+          <span class="who__words">wants your attention</span>
+          <span class="who__hint"><span id="time"></span><span>Click to open chat</span></span>
+        </span>
+      </button>
+      <button id="dismiss" type="button" class="close" aria-label="Dismiss" title="Dismiss">
+        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+          <path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" />
+        </svg>
+      </button>
+    </div>
+    <script src="attention-window.js"></script>
+  </body>
+</html>

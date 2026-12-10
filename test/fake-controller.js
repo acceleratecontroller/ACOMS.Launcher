@@ -569,6 +569,15 @@ function route(book, meId, method, pathname, body, query) {
     let conv = body.conversationId ? book.conversations.find((x) => x.id === body.conversationId) : null;
     if (!conv && body.toIdentityId) conv = book.dmBetween(meId, body.toIdentityId);
     if (!conv) throw new HttpError(404, { error: 'No such conversation' });
+    // The ! (attention-rules.js): the real server fixes the words and makes the
+    // same person wait 30 seconds before asking the same conversation again.
+    if (body.kind === 'attention') {
+      const last = [...book.messages].reverse().find((x) => x.conversationId === conv.id && x.senderId === meId && x.kind === 'attention');
+      if (last && book.now() - Date.parse(last.createdAt) < 30 * 1000) {
+        throw new HttpError(429, { error: 'Give it a few seconds before asking again' });
+      }
+      return [201, book.publicMessage(book.addMessage({ conversationId: conv.id, senderId: meId, body: 'Wants your attention', kind: 'attention' }))];
+    }
     return [201, book.publicMessage(book.addMessage({ conversationId: conv.id, senderId: meId, body: body.body }))];
   }
   if (method === 'GET' && pathname === '/api/chat/search') return [200, { results: [] }];

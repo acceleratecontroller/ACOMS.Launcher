@@ -44,6 +44,10 @@ contextBridge.exposeInMainWorld('acomsChat', {
   // opts: { kind: 'text'|'question'|'task', replyToId, task: { dueDate, dueTime, label, job } }.
   send: (text, files, opts) => ipcRenderer.invoke('chat:send', text, files, opts),
 
+  // The ! (1.0.62): ask the person in the open one-to-one chat for their
+  // attention. They get the big alert. Resolves to { ok, error? }.
+  attention: () => ipcRenderer.invoke('chat:attention'),
+
   // Close my own important question. Resolves to { ok, error? }.
   closeQuestion: (id) => ipcRenderer.invoke('chat:close-question', id),
   // Rooms (2026-10-07). Each resolves to { ok, room?, error? }. Only a room

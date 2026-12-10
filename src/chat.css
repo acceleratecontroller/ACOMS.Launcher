@@ -1723,6 +1723,18 @@ a.job:hover {
   font-weight: 600;
 }
 
+/* The ! in a one-to-one chat's header, and the line it leaves in the thread. */
+.thread__call--attention {
+  border-color: #ff9f1c;
+  color: #ff9f1c;
+}
+.thread__call--attention:disabled {
+  border-color: var(--border);
+}
+.call-line--attention svg {
+  color: #ff9f1c;
+}
+
 /* A call in the thread: a quiet centred line, not a bubble. */
 .call-line {
   align-self: center;
