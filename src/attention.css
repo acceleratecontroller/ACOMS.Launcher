@@ -59,20 +59,22 @@ body {
    the shade, which is what turns orange brown), tight around the mark. */
 .glow {
   position: absolute;
-  left: 60px;
-  top: 70px;
-  width: 300px;
-  height: 300px;
+  left: 0;
+  top: 10px;
+  width: 420px;
+  height: 420px;
   border-radius: 50%;
+  /* closest-side: the light reaches nothing at the element's edge. Without it
+     the gradient is measured to the corner and the circle is cut off hard. */
   background: radial-gradient(
-    circle,
+    circle closest-side,
     rgba(255, 150, 40, 0.5) 0%,
     rgba(255, 142, 36, 0.36) 15%,
     rgba(255, 134, 32, 0.22) 30%,
     rgba(255, 128, 30, 0.12) 45%,
     rgba(255, 124, 30, 0.05) 60%,
     rgba(255, 120, 30, 0.015) 75%,
-    rgba(255, 120, 30, 0) 90%
+    rgba(255, 120, 30, 0) 100%
   );
   mix-blend-mode: plus-lighter;
   animation: glow 2.4s ease-in-out infinite;
