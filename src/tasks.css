@@ -2793,12 +2793,22 @@ button.qfield__hint:hover {
 }
 
 /* Today: the BAU switch on the Yours side */
+.tqueue__title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.tqueue__title .tqueue__name {
+  margin: 0;
+}
 .tbau {
-  margin-top: 8px;
+  flex: none;
+  width: auto;
   display: inline-flex;
   align-items: baseline;
-  gap: 8px;
-  padding: 6px 12px;
+  gap: 6px;
+  padding: 2px 10px;
+  font-size: 0.85em;
   font: inherit;
   font-weight: 600;
   color: inherit;
