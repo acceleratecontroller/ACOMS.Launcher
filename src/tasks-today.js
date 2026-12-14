@@ -154,7 +154,23 @@ function renderTodayQueues(data, view) {
 function todayQueue(data, view, q) {
   const sec = el('section', 'tqueue');
   const head = el('div', 'tqueue__head');
-  head.append(el('h3', 'tqueue__name', q.name), el('p', 'tqueue__sub', q.sub));
+  // The queue's name, with the BAU switch beside it on the Yours side (Dion,
+  // 2026-12-14: inline with the title, so it takes no row of its own).
+  const titleRow = el('div', 'tqueue__title');
+  titleRow.append(el('h3', 'tqueue__name', q.name));
+  if (q.key === 'mine' && (q.bauCount > 0 || q.bauOn)) {
+    const bau = el('button', `tbau${q.bauOn ? ' tbau--on' : ''}`);
+    bau.type = 'button';
+    bau.setAttribute('aria-pressed', q.bauOn ? 'true' : 'false');
+    bau.title = q.bauOn ? 'Show everything again' : 'Show only my standing work';
+    bau.append(el('span', 'tbau__name', 'BAU'), el('b', 'tbau__n', String(q.bauCount)));
+    bau.addEventListener('click', () => {
+      ui.today.bau = !ui.today.bau;
+      render();
+    });
+    titleRow.append(bau);
+  }
+  head.append(titleRow, el('p', 'tqueue__sub', q.sub));
 
   const tiles = el('div', 'ttiles');
   for (const b of T.BANDS) {
@@ -171,19 +187,6 @@ function todayQueue(data, view, q) {
     tiles.append(t);
   }
   head.append(tiles);
-  // The BAU switch: only on the Yours side, and only when there is BAU work on the list.
-  if (q.key === 'mine' && (q.bauCount > 0 || q.bauOn)) {
-    const bau = el('button', `tbau${q.bauOn ? ' tbau--on' : ''}`);
-    bau.type = 'button';
-    bau.setAttribute('aria-pressed', q.bauOn ? 'true' : 'false');
-    bau.title = q.bauOn ? 'Show everything again' : 'Show only my standing work';
-    bau.append(el('span', 'tbau__name', 'BAU'), el('b', 'tbau__n', String(q.bauCount)), el('span', 'tbau__sub', 'just my standing work'));
-    bau.addEventListener('click', () => {
-      ui.today.bau = !ui.today.bau;
-      render();
-    });
-    head.append(bau);
-  }
   if (q.show) {
     const note = el('p', 'tqueue__showing', 'Showing one group. ');
     const all = el('button', 'linkbtn', 'Show all');
