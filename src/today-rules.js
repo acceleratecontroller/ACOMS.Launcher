@@ -130,8 +130,15 @@
       .toLowerCase();
   }
 
-  // Due first (no date last), then longest on the list, then by title.
+  // Someone outside ACOMS first, then due (no date last), then longest on the
+  // list, then by title. Dion, 2026-12-14: "our company cares and prioritises
+  // our clients and their needs so if they need something or are waiting on us
+  // that is our highest priority". So inside every group a row whose last word
+  // came from outside sits above the ones between colleagues.
   function compareItems(a, b) {
+    const ao = a.origin === 'external' ? 0 : 1;
+    const bo = b.origin === 'external' ? 0 : 1;
+    if (ao !== bo) return ao - bo;
     const ad = isDay(a.due) ? a.due : '9999-99-99';
     const bd = isDay(b.due) ? b.due : '9999-99-99';
     if (ad !== bd) return ad < bd ? -1 : 1;

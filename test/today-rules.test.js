@@ -324,3 +324,13 @@ test('the person picker narrows by every word typed, names starting with it firs
   assert.strictEqual(T.filterPeople(people, '').length, 4);
   assert.deepStrictEqual(T.filterPeople(people, 'zzz'), []);
 });
+
+test('inside a group, a row from outside ACOMS comes before one between colleagues', () => {
+  const rows = [
+    { title: 'colleague, due sooner', origin: 'internal', due: '2026-12-10' },
+    { title: 'client, due later', origin: 'external', due: '2026-12-16' },
+    { title: 'task, no origin', origin: null, due: '2026-12-01' }
+  ];
+  const sorted = [...rows].sort(T.compareItems).map((r) => r.title);
+  assert.deepStrictEqual(sorted, ['client, due later', 'task, no origin', 'colleague, due sooner']);
+});
