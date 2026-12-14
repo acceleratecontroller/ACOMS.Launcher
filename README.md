@@ -307,6 +307,8 @@ dot on it means tasks of yours are overdue (the count is in the tooltip);
 right-click for **New task…** and **New quick note…**. The dot counts what's
 yours: Quick Tasks, Recurring Tasks and the company tasks you've claimed.
 
+- **Today** — the morning "day check" list (see [Today: the day check](#today-the-day-check)
+  below). The first tab, shown only when Controller has a list switched on.
 - **Quick Tasks** — one line per task, in five groups: Overdue, Today, Next 7
   days, Later, No date (the last two start folded). The list can also be
   grouped by job or by label.
@@ -353,7 +355,8 @@ yours: Quick Tasks, Recurring Tasks and the company tasks you've claimed.
 - **Quick Notes** — your own notes. They save as you type; a note left empty
   is thrown away. ✓ on a note turns it into a task.
 
-Ctrl+1–4 switch tabs; Ctrl+N starts a new one of whatever the tab holds. The
+Ctrl+1–5 switch tabs (Ctrl+1 is Today, when it shows); Ctrl+N starts a new
+one of whatever the tab holds. The
 ✅ button at the top of the picker opens it too (the way in on a Mac, which has
 no tray).
 
@@ -368,6 +371,86 @@ it needs.
 
 Admins only for now: the tray icon appears once Controller says you are an
 admin, and no one else sees it.
+
+### Today: the day check
+
+The morning run-down (the day-check skill: every mailbox, every task, the
+calendar, the money lines and the brain's open loops, sorted) is stored in
+Controller, and the Tasks window shows it as its first tab, **Today**. The
+tab is not there at all unless Controller's `GET /api/launcher/day-check`
+answers `enabled: true`; a Controller without the route (404 / 405) or one
+that answers `enabled: false` means no tab and nothing else happens.
+
+- The top says the day, what was read and when the list was made. An older
+  list says so plainly ("This is the list from Sat 12 Dec. Today's has not run
+  yet."), as do a run in progress ("being made on DionWorkPC") and a failed
+  one ("It will be tried again").
+- Two queues, **Yours** and **The company**, side by side when the window is
+  wide and stacked when it is not. Each has four groups: Urgent and important,
+  Urgent, Important, Everything else (folded). A row due today or earlier is
+  urgent, whatever the list says.
+- Four count tiles per queue: click one to see only that group, click it again
+  (or **Show all**) to see them all. **Type** chips (Email, Task, Money,
+  Brain, Calendar: only the kinds on the list) and **From** chips (Outside /
+  Inside ACOMS) narrow both queues, and the tile and group counts follow
+  them. Ctrl+F or the box at the top searches the rows.
+- Each row: the due marker on the left (Overdue in solid red, Today outlined
+  red, the coming week amber, later plain, No date grey), the title, what it
+  needs, who it is from and who had the last word, who has it now, money, job,
+  how many days it has been on the list, and its evidence (folded).
+- The buttons on every row are always shown: **Done**, **Add to my tasks**,
+  **Give to a person** (type a name, Up / Down and Enter), **ACOMS task**
+  (Critical or Routine) and **Not ours**. A row made into a task says **Task
+  made**. Rows dealt with hide; **Show what I have dealt with** brings them
+  back, dimmed, each with **Reopen**.
+- Under the queues: Already handled, Noise (with counts), Checked and Not
+  checked.
+
+The list is read every 15 seconds while the Tasks window is open and once a
+minute otherwise (every five minutes while Controller has no list). The
+buttons post to `POST /api/launcher/day-check/items/:id`; a refused one puts
+the row back and says why at the top of the window. Like the rest of the
+window it rides your Controller sign-in.
+
+**The "list is ready" card.** When today's run has finished, one card says so:
+"Today's list is ready: 3 yours, 5 for the company. 2 urgent and important."
+It stays until clicked, and clicking it opens the Tasks window on Today. It
+comes once a day per computer (the day is remembered in `launcher-state.json`).
+A Launcher installed today says nothing about yesterday's list. Muting
+Controller or quiet hours hold the card back until they end; they do not drop
+it.
+
+Switching it off: `"dayCheck": false` in the `tasks` block of `portals.json`.
+It is on by default wherever the Tasks window is; `"dayCheck"` can also name a
+different route path.
+
+### Starting the morning run on a computer
+
+This is the one place the Launcher starts a program of its own. On a computer
+set up for it, when Controller says today's list is wanted and not made yet
+(`shouldRun: true`), the Launcher runs:
+
+```
+node <brain>\scripts\day-check-run.js --from-launcher
+```
+
+hidden, in the background, and does not wait for it: Controller says when the
+run has finished. It is asked about 20 seconds after the Launcher starts and
+after the computer wakes, so a PC that was off at 6am catches up when it comes
+on. The rules (`src/day-check-runner.js`):
+
+- **Only on a computer with the file** `%USERPROFILE%\.acoms\day-check.json`
+  (on a Mac `~/.acoms/day-check.json`) reading
+  `{ "brain": "C:\\Dev\\master-brain" }`: an absolute path to a master-brain
+  folder that has `scripts/day-check-run.js`. Without it nothing is run.
+  Most computers do not have it.
+- Never twice within 30 minutes on one computer, a failed start included.
+- `node` is found on PATH. The command is fixed: nothing Controller sends goes
+  into it, and no shell is used.
+- What it prints is kept in `day-check-run.log` in the Launcher's settings
+  folder (`%APPDATA%\acoms-launcher` on Windows), cut back once it passes about 1 MB.
+
+**To turn it off on a computer, delete `day-check.json`.**
 
 ## Updates
 

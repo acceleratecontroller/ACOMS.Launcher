@@ -28,6 +28,9 @@ const ui = {
   recArchived: false,
   recView: 'list',
   recMonth: null, // { y, m } shown in the calendar; null = this month
+  // Today (tasks-today.js): the Type / From chips, the search, a tile chosen
+  // per queue, whether dealt-with rows show, and which folds are open.
+  today: { source: '', origin: '', search: '', showDealt: false, show: { mine: null, company: null }, open: new Set() },
   dialog: null // { kind: 'task' | 'recurring' | 'note' | 'confirm', ... }
 };
 
@@ -143,6 +146,8 @@ function render() {
   if (!state) return;
   renderTop();
   renderNotice();
+  // The Today pane is tasks-today.js, loaded last (as tasks-quick.js).
+  if (typeof renderToday === 'function') renderToday();
   renderCompany();
   // The Quick Tasks pane is tasks-quick.js, loaded after this file: a state
   // that arrives before it has loaded is drawn when it has (its last line).
@@ -163,9 +168,18 @@ function counts(b) {
   });
 }
 
+// The Today tab shows only while Controller has a day-check list switched on.
+function todayOn() {
+  return Boolean(state && state.today && state.today.enabled);
+}
+
 function renderTop() {
+  // A command can ask for Today before the first state arrives (render waits
+  // for the state); once the state says there is no list, Quick Tasks instead.
+  if (ui.tab === 'today' && !todayOn()) ui.tab = 'quick';
+  $('tab-today').hidden = !todayOn();
   for (const b of document.querySelectorAll('.tab')) b.classList.toggle('tab--on', b.dataset.tab === ui.tab);
-  for (const tab of ['acoms', 'quick', 'recurring', 'notes']) $(`pane-${tab}`).hidden = ui.tab !== tab;
+  for (const tab of TABS) $(`pane-${tab}`).hidden = ui.tab !== tab;
 
   const own = (list) => (list || []).filter((t) => !state.myEmployeeId || t.assigneeId === state.myEmployeeId);
   $('badge-quick').replaceChildren(...counts(R.taskBadges(own(state.quick))));
@@ -206,7 +220,7 @@ function renderNotice() {
     parts.push([el('span', 'notice__text', `Can't reach Controller (${state.errorMessage || 'no answer'}).${shown}`), b]);
   } else if (state.status === 'unavailable') {
     parts.push([el('span', 'notice__text', "This Controller doesn't have the Tasks feed yet.")]);
-  } else if (state.status === 'ok' && !state.isAdmin && ui.tab !== 'acoms') {
+  } else if (state.status === 'ok' && !state.isAdmin && ui.tab !== 'acoms' && ui.tab !== 'today') {
     parts.push([el('span', 'notice__text', 'Quick Tasks, Recurring Tasks and Quick Notes are for admins for now.')]);
   }
   box.hidden = parts.length === 0;
@@ -1113,7 +1127,7 @@ function newThing() {
   }
 }
 
-const TABS = ['acoms', 'quick', 'recurring', 'notes'];
+const TABS = ['today', 'acoms', 'quick', 'recurring', 'notes'];
 
 function setTab(tab) {
   ui.tab = tab;
@@ -1175,10 +1189,11 @@ document.addEventListener('keydown', (e) => {
   } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') {
     e.preventDefault();
     if (!ui.dialog) newThing();
-  } else if ((e.ctrlKey || e.metaKey) && ['1', '2', '3', '4'].includes(e.key)) {
-    // Ctrl+1…4: the tabs, left to right.
+  } else if ((e.ctrlKey || e.metaKey) && ['1', '2', '3', '4', '5'].includes(e.key)) {
+    // Ctrl+1…5: the tabs, left to right (Ctrl+1 is Today, when it shows).
     e.preventDefault();
-    if (!ui.dialog) setTab(TABS[Number(e.key) - 1]);
+    const tab = TABS[Number(e.key) - 1];
+    if (!ui.dialog && (tab !== 'today' || todayOn())) setTab(tab);
   }
 });
 

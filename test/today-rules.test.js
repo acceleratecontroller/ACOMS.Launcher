@@ -1,0 +1,336 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert');
+const T = require('../src/today-rules');
+
+const DAY = '2026-12-14'; // a Monday
+
+const item = (over) => ({
+  id: over.id || 'i',
+  key: '',
+  queue: 'mine',
+  urgent: false,
+  important: false,
+  due: null,
+  title: 'x',
+  need: '',
+  source: 'email',
+  origin: null,
+  who: '',
+  last: '',
+  owner: '',
+  money: '',
+  job: '',
+  evidence: [],
+  daysOnList: 0,
+  state: 'open',
+  taskId: null,
+  ...over
+});
+
+const list = (items, over = {}) =>
+  T.parseDayCheck({
+    enabled: true,
+    day: DAY,
+    listDay: DAY,
+    run: { status: 'DONE', machine: 'PC', startedAt: null, finishedAt: null, error: null },
+    shouldRun: false,
+    read: 'Read 3 mailboxes.',
+    readAt: null,
+    items,
+    handled: [],
+    noise: [],
+    checked: [],
+    notChecked: [],
+    ...over
+  });
+
+test('a due date of today or earlier makes a row urgent, whatever the list says', () => {
+  assert.strictEqual(T.isUrgent(item({ due: '2026-12-14' }), DAY), true);
+  assert.strictEqual(T.isUrgent(item({ due: '2026-12-01' }), DAY), true);
+  assert.strictEqual(T.isUrgent(item({ due: '2026-12-15' }), DAY), false);
+  assert.strictEqual(T.isUrgent(item({ urgent: true }), DAY), true);
+  assert.strictEqual(T.isUrgent(item({}), DAY), false);
+});
+
+test('the four groups: urgent and important, urgent, important, everything else', () => {
+  assert.strictEqual(T.bandOf(item({ urgent: true, important: true }), DAY), 'b1');
+  assert.strictEqual(T.bandOf(item({ due: '2026-12-10', important: true }), DAY), 'b1');
+  assert.strictEqual(T.bandOf(item({ urgent: true }), DAY), 'b2');
+  assert.strictEqual(T.bandOf(item({ important: true }), DAY), 'b3');
+  assert.strictEqual(T.bandOf(item({}), DAY), 'b4');
+  assert.deepStrictEqual(
+    T.BANDS.map((b) => b.name),
+    ['Urgent and important', 'Urgent', 'Important', 'Everything else']
+  );
+});
+
+test('due markers: overdue solid, today outlined, the week amber, later plain, no date grey', () => {
+  assert.deepStrictEqual(T.dueMarker('2026-12-11', DAY), { tone: 'late', top: 'Overdue', sub: '3 days' });
+  assert.deepStrictEqual(T.dueMarker('2026-12-13', DAY), { tone: 'late', top: 'Overdue', sub: '1 day' });
+  assert.deepStrictEqual(T.dueMarker('2026-12-14', DAY), { tone: 'today', top: 'Today', sub: '' });
+  assert.deepStrictEqual(T.dueMarker('2026-12-15', DAY), { tone: 'soon', top: 'Tomorrow', sub: 'Tue 15 Dec' });
+  assert.deepStrictEqual(T.dueMarker('2026-12-18', DAY), { tone: 'soon', top: 'Fri', sub: '18 Dec' });
+  assert.deepStrictEqual(T.dueMarker('2026-12-30', DAY), { tone: 'far', top: '30 Dec', sub: '16 days' });
+  assert.deepStrictEqual(T.dueMarker(null, DAY), { tone: 'none', top: 'No date', sub: '' });
+  assert.deepStrictEqual(T.dueMarker('soon', DAY), { tone: 'none', top: 'No date', sub: '' });
+});
+
+test('niceDay reads a calendar day the same in any time zone', () => {
+  assert.strictEqual(T.niceDay('2026-12-14'), 'Mon 14 Dec');
+  assert.strictEqual(T.niceDay('2027-01-01'), 'Fri 1 Jan');
+  assert.strictEqual(T.niceDay('nope'), '');
+});
+
+test('parseDayCheck: anything but enabled:true is no list', () => {
+  assert.deepStrictEqual(T.parseDayCheck(null), { enabled: false });
+  assert.deepStrictEqual(T.parseDayCheck({ enabled: false, items: [{ id: 1 }] }), { enabled: false });
+  assert.deepStrictEqual(T.parseDayCheck({ enabled: 'yes' }), { enabled: false });
+  assert.deepStrictEqual(T.parseDayCheck('<html>'), { enabled: false });
+});
+
+test('parseDayCheck tidies rows and drops ones without an id', () => {
+  const d = T.parseDayCheck({
+    enabled: true,
+    day: DAY,
+    listDay: DAY,
+    items: [
+      { id: 7, queue: 'company', due: 'tomorrow', state: 'weird', evidence: ['a', null, 'b'], daysOnList: '3' },
+      { title: 'no id' }
+    ],
+    noise: [{ label: 'circulars', count: '4' }]
+  });
+  assert.strictEqual(d.enabled, true);
+  assert.strictEqual(d.items.length, 1);
+  const [i] = d.items;
+  assert.strictEqual(i.id, '7');
+  assert.strictEqual(i.queue, 'company');
+  assert.strictEqual(i.due, null);
+  assert.strictEqual(i.state, 'open');
+  assert.deepStrictEqual(i.evidence, ['a', 'b']);
+  assert.strictEqual(i.daysOnList, 3);
+  assert.deepStrictEqual(d.handled, []);
+  assert.strictEqual(d.noise[0].count, 4);
+  assert.strictEqual(d.run, null);
+});
+
+test('buildView groups each queue, hides empty groups, and sorts by due date', () => {
+  const d = list([
+    item({ id: 'a', urgent: true, important: true, due: '2026-12-14' }),
+    item({ id: 'b', urgent: true, important: true, due: '2026-12-12' }),
+    item({ id: 'c', important: true }),
+    item({ id: 'd', queue: 'company' })
+  ]);
+  const v = T.buildView(d, {});
+  const [mine, company] = v.queues;
+  assert.strictEqual(mine.key, 'mine');
+  assert.deepStrictEqual(mine.bands.map((b) => b.key), ['b1', 'b3']);
+  assert.deepStrictEqual(mine.bands[0].items.map((i) => i.id), ['b', 'a']);
+  assert.deepStrictEqual(mine.tiles, { b1: 2, b2: 0, b3: 1, b4: 0 });
+  assert.deepStrictEqual(company.bands.map((b) => b.key), ['b4']);
+});
+
+test('no date sorts last; then the longest on the list', () => {
+  const d = list([
+    item({ id: 'n', important: true }),
+    item({ id: 'old', important: true, daysOnList: 5 }),
+    item({ id: 'dated', important: true, due: '2026-12-20' })
+  ]);
+  const ids = T.buildView(d, {}).queues[0].bands[0].items.map((i) => i.id);
+  assert.deepStrictEqual(ids, ['dated', 'old', 'n']);
+});
+
+test('a tile shows only its group; tile counts follow the type, from and search filters', () => {
+  const d = list([
+    item({ id: 'e1', urgent: true, important: true, source: 'email', origin: 'external', title: 'Bob at council' }),
+    item({ id: 'e2', urgent: true, source: 'email', origin: 'internal' }),
+    item({ id: 't1', urgent: true, source: 'task' }),
+    item({ id: 'm1', source: 'money', title: 'Invoice A1209' })
+  ]);
+  const one = T.buildView(d, { show: { mine: 'b2' } }).queues[0];
+  assert.deepStrictEqual(one.bands.map((b) => b.key), ['b2']);
+  assert.strictEqual(one.show, 'b2');
+
+  const emails = T.buildView(d, { source: 'email' }).queues[0];
+  assert.deepStrictEqual(emails.tiles, { b1: 1, b2: 1, b3: 0, b4: 0 });
+
+  const outside = T.buildView(d, { source: 'email', origin: 'external' }).queues[0];
+  assert.deepStrictEqual(outside.tiles, { b1: 1, b2: 0, b3: 0, b4: 0 });
+
+  const found = T.buildView(d, { search: 'a1209' });
+  assert.strictEqual(found.shown, 1);
+  assert.strictEqual(found.filtering, true);
+  assert.deepStrictEqual(found.queues[0].bands.map((b) => b.key), ['b4']);
+});
+
+test('type chips list only the kinds present, with counts; from counts by origin', () => {
+  const d = list([
+    item({ id: '1', source: 'email', origin: 'external' }),
+    item({ id: '2', source: 'email', origin: 'internal' }),
+    item({ id: '3', source: 'calendar' })
+  ]);
+  const v = T.buildView(d, {});
+  assert.deepStrictEqual(v.types, [
+    { key: 'email', label: 'Email', count: 2 },
+    { key: 'calendar', label: 'Calendar', count: 1 }
+  ]);
+  assert.deepStrictEqual(v.from, { external: 1, internal: 1 });
+});
+
+test('dealt-with rows hide unless asked for; a row made into a task stays', () => {
+  const d = list([
+    item({ id: 'open' }),
+    item({ id: 'done', state: 'done' }),
+    item({ id: 'ign', state: 'ignored' }),
+    item({ id: 'closed', state: 'task-closed' }),
+    item({ id: 'task', state: 'task' })
+  ]);
+  const hidden = T.buildView(d, {});
+  assert.strictEqual(hidden.dealtCount, 3);
+  assert.deepStrictEqual(hidden.queues[0].bands[0].items.map((i) => i.id).sort(), ['open', 'task']);
+  const shown = T.buildView(d, { showDealt: true });
+  assert.strictEqual(shown.queues[0].bands[0].items.length, 5);
+  assert.strictEqual(T.rowMode(d.items[0]), 'open');
+  assert.strictEqual(T.rowMode(d.items[1]), 'dealt');
+  assert.strictEqual(T.rowMode(d.items[4]), 'task');
+  assert.strictEqual(T.dealtLabel(d.items[2]), 'Not ours');
+});
+
+test('buildView of no list is empty, not an error', () => {
+  const v = T.buildView({ enabled: false }, {});
+  assert.strictEqual(v.all, 0);
+  assert.deepStrictEqual(v.queues.map((q) => q.bands.length), [0, 0]);
+});
+
+test('header: an old list and a running or failed run say so plainly', () => {
+  const fresh = T.header(list([]));
+  assert.strictEqual(fresh.title, 'Today, Mon 14 Dec');
+  assert.strictEqual(fresh.read, 'Read 3 mailboxes.');
+  assert.deepStrictEqual(fresh.lines, []);
+
+  const old = T.header(list([], { listDay: '2026-12-12', run: { status: 'RUNNING', machine: 'DionWorkPC' } }));
+  assert.deepStrictEqual(old.lines, [
+    "This is the list from Sat 12 Dec. Today's has not run yet.",
+    "Today's list is being made on DionWorkPC."
+  ]);
+
+  const failed = T.header(list([], { listDay: '2026-12-12', run: { status: 'FAILED', error: 'mail sync timed out' } }));
+  assert.ok(failed.lines.includes("Today's run failed: mail sync timed out. It will be tried again."));
+});
+
+test('openCounts counts open rows only, with due-today rows as urgent', () => {
+  const d = list([
+    item({ id: '1', important: true, due: DAY }),
+    item({ id: '2', queue: 'company', urgent: true, important: true }),
+    item({ id: '3', queue: 'company' }),
+    item({ id: '4', urgent: true, important: true, state: 'done' }),
+    item({ id: '5', state: 'task' })
+  ]);
+  assert.deepStrictEqual(T.openCounts(d), { mine: 1, company: 2, urgentImportant: 2 });
+});
+
+test('ready card: once a day, when today\'s run is DONE', () => {
+  const d = list([item({ id: '1', urgent: true, important: true }), item({ id: '2', queue: 'company' })]);
+  const first = T.readyDecision({ data: d, lastAnnounced: '2026-12-13' });
+  assert.strictEqual(first.show, true);
+  assert.strictEqual(first.record, DAY);
+  assert.deepStrictEqual(first.card, {
+    label: 'Day check',
+    title: "Today's list is ready",
+    body: '1 yours, 1 for the company. 1 urgent and important.'
+  });
+  const again = T.readyDecision({ data: d, lastAnnounced: DAY });
+  assert.deepStrictEqual(again, { show: false, record: null, card: null });
+});
+
+test('ready card: not while the run is running or failed, nor for an older list', () => {
+  for (const status of ['RUNNING', 'FAILED']) {
+    const d = list([], { run: { status } });
+    assert.strictEqual(T.readyDecision({ data: d, lastAnnounced: '2026-12-13' }).show, false);
+  }
+  const old = list([], { listDay: '2026-12-13' });
+  assert.strictEqual(T.readyDecision({ data: old, lastAnnounced: '2026-12-12' }).show, false);
+  assert.strictEqual(T.readyDecision({ data: { enabled: false } }).show, false);
+});
+
+test('ready card: silent on the first poll after install when the list is from an earlier day', () => {
+  const old = list([], { listDay: '2026-12-12' });
+  const d = T.readyDecision({ data: old, lastAnnounced: null });
+  assert.strictEqual(d.show, false);
+  assert.strictEqual(d.record, '2026-12-12', 'that older list is remembered as seen');
+  // ...and today's list, when it lands, is announced.
+  const today = list([]);
+  assert.strictEqual(T.readyDecision({ data: today, lastAnnounced: d.record }).show, true);
+  // A first poll that finds today's list ready does announce it.
+  assert.strictEqual(T.readyDecision({ data: today, lastAnnounced: null }).show, true);
+});
+
+test('ready card: muted or quiet hours postpone it, they do not drop it', () => {
+  const d = list([]);
+  const quiet = T.readyDecision({ data: d, lastAnnounced: '2026-12-13', quiet: true });
+  assert.deepStrictEqual(quiet, { show: false, record: null, card: null }, 'nothing recorded, so it is asked again');
+  assert.strictEqual(T.readyDecision({ data: d, lastAnnounced: '2026-12-13', quiet: false }).show, true);
+});
+
+test('actionBody: the route\'s actions, and nothing else', () => {
+  assert.deepStrictEqual(T.actionBody({ type: 'today:done', id: '1' }), { action: 'done' });
+  assert.deepStrictEqual(T.actionBody({ type: 'today:ignore', id: '1' }), { action: 'ignore' });
+  assert.deepStrictEqual(T.actionBody({ type: 'today:reopen', id: '1' }), { action: 'reopen' });
+  assert.deepStrictEqual(T.actionBody({ type: 'today:task-mine', id: '1' }), { action: 'task-mine' });
+  assert.deepStrictEqual(T.actionBody({ type: 'today:task-person', id: '1', assigneeId: 'e9' }), {
+    action: 'task-person',
+    assigneeId: 'e9'
+  });
+  assert.strictEqual(T.actionBody({ type: 'today:task-person', id: '1' }), null);
+  assert.deepStrictEqual(T.actionBody({ type: 'today:task-company', id: '1', stream: 'ROUTINE' }), {
+    action: 'task-company',
+    stream: 'ROUTINE'
+  });
+  assert.strictEqual(T.actionBody({ type: 'today:task-company', id: '1', stream: 'LOW' }), null);
+  assert.strictEqual(T.actionBody({ type: 'today:delete', id: '1' }), null);
+  assert.strictEqual(T.actionBody({ type: 'today:done' }), null);
+});
+
+test('applyOptimistic shows the new state at once, on that row only', () => {
+  const d = list([item({ id: '1' }), item({ id: '2' })]);
+  const after = T.applyOptimistic(d, { type: 'today:ignore', id: '1' });
+  assert.strictEqual(after.items[0].state, 'ignored');
+  assert.strictEqual(after.items[0]._pending, true);
+  assert.strictEqual(after.items[1].state, 'open');
+  assert.strictEqual(d.items[0].state, 'open', 'the original is untouched');
+  assert.strictEqual(T.applyOptimistic(d, { type: 'today:task-company', id: '2' }).items[1].state, 'task');
+  assert.strictEqual(T.applyOptimistic(d, { type: 'today:reopen', id: '2' }).items[1].state, 'open');
+});
+
+test('poll every 15 s with the window open, 60 s otherwise, slowly with no list', () => {
+  assert.strictEqual(T.pollIntervalMs({ windowOpen: true }), 15000);
+  assert.strictEqual(T.pollIntervalMs({ windowOpen: false }), 60000);
+  assert.strictEqual(T.pollIntervalMs({ windowOpen: true, status: 'unavailable' }), 300000);
+  assert.strictEqual(T.pollIntervalMs({ status: 'disabled' }), 300000);
+});
+
+test('the person picker narrows by every word typed, names starting with it first', () => {
+  const people = [
+    { id: '1', firstName: 'James', lastName: 'Denison' },
+    { id: '2', firstName: 'Hayley', lastName: 'Gosper' },
+    { id: '3', firstName: 'Helen', lastName: 'Gosper' },
+    { id: '4', firstName: 'Dion', lastName: 'H' },
+    { id: '', firstName: 'No', lastName: 'Id' }
+  ];
+  assert.deepStrictEqual(T.filterPeople(people, 'gos').map((p) => p.id), ['2', '3']);
+  assert.deepStrictEqual(T.filterPeople(people, 'he gos').map((p) => p.id), ['3']);
+  assert.deepStrictEqual(T.filterPeople(people, 'd').map((p) => p.id)[0], '4');
+  assert.strictEqual(T.filterPeople(people, '').length, 4);
+  assert.deepStrictEqual(T.filterPeople(people, 'zzz'), []);
+});
+
+test('inside a group, a row from outside ACOMS comes before one between colleagues', () => {
+  const rows = [
+    { title: 'colleague, due sooner', origin: 'internal', due: '2026-12-10' },
+    { title: 'client, due later', origin: 'external', due: '2026-12-16' },
+    { title: 'task, no origin', origin: null, due: '2026-12-01' }
+  ];
+  const sorted = [...rows].sort(T.compareItems).map((r) => r.title);
+  assert.deepStrictEqual(sorted, ['client, due later', 'task, no origin', 'colleague, due sooner']);
+});

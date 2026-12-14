@@ -13,7 +13,12 @@
   <body>
     <header class="top">
       <nav class="tabs" role="tablist" aria-label="Task Manager">
-        <!-- The page's order: ACOMS Tasks, Quick Tasks, Recurring, Quick Notes. -->
+        <!-- Today (the day check) first, shown only when Controller has a list
+             switched on; then the page's order: ACOMS Tasks, Quick Tasks,
+             Recurring, Quick Notes. -->
+        <button id="tab-today" class="tab" type="button" role="tab" data-tab="today" hidden>
+          Today <span id="badge-today" class="tab__badges"></span>
+        </button>
         <button id="tab-acoms" class="tab" type="button" role="tab" data-tab="acoms">
           ACOMS Tasks <span id="badge-acoms" class="tab__badges"></span>
         </button>
@@ -32,6 +37,28 @@
 
     <div id="notice" class="notice" hidden></div>
     <div id="action-error" class="action-error" hidden></div>
+
+    <!-- ── Today (the day check) ───────────────────────────────────────── -->
+    <!-- Drawn by tasks-today.js from the snapshot's `today`. -->
+    <section id="pane-today" class="pane pane--today" hidden>
+      <div class="today">
+        <div class="today__top">
+          <div class="today__head">
+            <h2 id="today-title" class="today__title">Today</h2>
+            <p id="today-read" class="today__read"></p>
+            <p id="today-made" class="today__made"></p>
+            <div id="today-status" class="today__status"></div>
+          </div>
+          <div class="today__tools">
+            <input id="today-search" class="today__search" type="search" autocomplete="off" aria-label="Find on the list" placeholder="Find a job, client or person" />
+            <button id="today-dealt" class="chip" type="button" aria-pressed="false">Show what I have dealt with</button>
+          </div>
+        </div>
+        <div id="today-filters" class="today__filters"></div>
+        <div id="today-queues" class="today__queues"></div>
+        <div id="today-foot" class="today__foot"></div>
+      </div>
+    </section>
 
     <!-- ── Quick Tasks ─────────────────────────────────────────────────── -->
     <section id="pane-quick" class="pane pane--quick">
@@ -124,7 +151,9 @@
     <script src="chat-task-parse.js"></script>
 
     <script src="tasks-rules.js"></script>
+    <script src="today-rules.js"></script>
     <script src="tasks-window.js"></script>
     <script src="tasks-quick.js"></script>
+    <script src="tasks-today.js"></script>
   </body>
 </html>
