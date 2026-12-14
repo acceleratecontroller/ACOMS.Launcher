@@ -5,7 +5,7 @@
   "_viewsComment": "'views' (optional, per portal) are named pages that get their own half of the tile and their own window: 'id', 'label', 'tagline', a root-relative 'path', and 'maximize' to open it filling the screen. WIP's Scheduler is the first. Any tile can also open a second window: the + on the right, or Shift-click.",
   "_chatComment": "'chat' is optional: which portal hosts the chat routes (POST <sync> is what the launcher polls). Remove the block and the launcher simply has no chat.",
   "_chatJobsComment": "'chat.jobs' (optional): an A-number typed in a chat message (A1174, A1016B) links to <that portal's url><path><number>. Remove it and A-numbers stay plain text.",
-  "_tasksComment": "'tasks' (optional): the local Tasks window and its tray icon (src/tasks.js). 'portal' hosts GET <sync>, the one call that feeds the window; 'jobs' is where a task's A-number links (as chat.jobs); 'email' is the portal a task's source email opens in. Admins only for now. Remove the block and there is no Tasks window.",
+  "_tasksComment": "'tasks' (optional): the local Tasks window and its tray icon (src/tasks.js). 'portal' hosts GET <sync>, the one call that feeds the window; 'jobs' is where a task's A-number links (as chat.jobs); 'email' is the portal a task's source email opens in. Admins only for now. Remove the block and there is no Tasks window. 'dayCheck' (optional) is the path of Controller's day-check list, the Tasks window's Today tab (src/today.js); it is on by default, and false switches it off.",
   "_localOnlyComment": "'localOnly': true marks a portal that runs on this computer (an http://127.0.0.1 address), not on Vercel. Its tile shows only while it answers on 'probe' - so the Brain Console appears on the computers that run it (Dion's, JD's) and nowhere else. See src/local-portals.js.",
   "_leaveComment": "'leave' (optional): the leave request cards (src/leave.js). 'portal' hosts GET <feed> (the requests flagged to the signed-in person and the answers to their own) and POST <act> (the decision). A card's link opens <page> on 'pagePortal': ACOMS.OS, where everyone has a Leave page, not Controller. Remove the block and there are no leave cards.",
   "chat": {
@@ -23,7 +23,8 @@
       "portal": "acoms-wip",
       "path": "/jobs/"
     },
-    "email": "acoms-email"
+    "email": "acoms-email",
+    "dayCheck": "/api/launcher/day-check"
   },
   "leave": {
     "portal": "acoms-controller",

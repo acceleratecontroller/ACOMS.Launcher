@@ -46,7 +46,13 @@ const DEFAULTS = {
   // { id, label } (the label is the fallback when the id changes), and the
   // call window's size.
   callDevices: {},
-  callWindowSize: null
+  callWindowSize: null,
+  // The Today tab (today.js): the last day this PC showed the "list is ready"
+  // card for, so it is shown once a day and not again after a restart.
+  dayCheckAnnounced: null,
+  // When this PC last started (or tried to start) the morning day-check run
+  // (day-check-runner.js), epoch ms: no second start within 30 minutes.
+  dayCheckRunAt: null
 };
 
 // Seen ids are pruned so the file can't grow forever. Because the timestamp is
@@ -74,7 +80,9 @@ function load() {
       autoStartOff: parsed.autoStartOff === true,
       jobsRoot: typeof parsed.jobsRoot === 'string' && parsed.jobsRoot ? parsed.jobsRoot : null,
       callDevices: cleanDevices(parsed.callDevices),
-      callWindowSize: cleanSize(parsed.callWindowSize)
+      callWindowSize: cleanSize(parsed.callWindowSize),
+      dayCheckAnnounced: cleanDay(parsed.dayCheckAnnounced),
+      dayCheckRunAt: Number.isFinite(parsed.dayCheckRunAt) ? parsed.dayCheckRunAt : null
     };
     prune();
   } catch {
@@ -89,10 +97,16 @@ function load() {
       autoStartOff: false,
       jobsRoot: null,
       callDevices: {},
-      callWindowSize: null
+      callWindowSize: null,
+      dayCheckAnnounced: null,
+      dayCheckRunAt: null
     };
   }
   return state;
+}
+
+function cleanDay(raw) {
+  return typeof raw === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : null;
 }
 
 const DEVICE_KINDS = ['mic', 'speaker', 'camera'];
@@ -257,7 +271,30 @@ function setCallWindowSize(size) {
   save();
 }
 
+function getDayCheckAnnounced() {
+  return load().dayCheckAnnounced || null;
+}
+
+function setDayCheckAnnounced(day) {
+  load().dayCheckAnnounced = cleanDay(day);
+  save();
+}
+
+function getDayCheckRunAt() {
+  const v = load().dayCheckRunAt;
+  return Number.isFinite(v) ? v : null;
+}
+
+function setDayCheckRunAt(ms) {
+  load().dayCheckRunAt = Number.isFinite(ms) ? ms : null;
+  save();
+}
+
 module.exports = {
+  getDayCheckAnnounced,
+  setDayCheckAnnounced,
+  getDayCheckRunAt,
+  setDayCheckRunAt,
   getCallDevices,
   setCallDevice,
   getCallWindowSize,

@@ -8,7 +8,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('acomsTasks', {
   // { status, errorMessage, actionError, me, isAdmin, quick, notes, recurring,
   //   company, dismissed, archivedQuick, archivedNotes, assignees,
-  //   myEmployeeId, jobLinkBase, emailBase }
+  //   myEmployeeId, jobLinkBase, emailBase, today: { status, enabled, data } }
   getState: () => ipcRenderer.invoke('tasks:get'),
 
   // Subscribe to state changes. Returns an unsubscribe function.
@@ -19,7 +19,9 @@ contextBridge.exposeInMainWorld('acomsTasks', {
   },
 
   // { type: 'task:create'|'task:update'|…, id?, fields?, content?, fromNoteId? }
-  // Resolves to { ok, data?, error? }. See ACTIONS in tasks.js.
+  // Resolves to { ok, data?, error? }. See ACTIONS in tasks.js. The Today
+  // tab's row actions ('today:done'|..., id, assigneeId?, stream?) go the same
+  // way, to today.js.
   act: (action) => ipcRenderer.invoke('tasks:act', action),
 
   // The "Archived" toggles: kind 'quick' | 'notes'.

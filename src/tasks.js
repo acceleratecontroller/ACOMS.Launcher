@@ -26,6 +26,7 @@
 const { net } = require('electron');
 const rules = require('./tasks-rules');
 const { jobLinkBaseFor } = require('./chat-links');
+const today = require('./today');
 
 const FIRST_POLL_DELAY_MS = 4 * 1000; // let the picker paint first
 const REQUEST_TIMEOUT_MS = 15 * 1000;
@@ -108,7 +109,9 @@ function snapshot() {
     emailBase,
     // A company task's linkUrl can be Controller-relative (Job Creator's
     // "/job-creator/<id>"); the window resolves it against this.
-    controllerBase: baseUrl
+    controllerBase: baseUrl,
+    // The Today tab (today.js): { status, enabled, data }. No tab unless enabled.
+    today: today.snapshot()
   };
 }
 
@@ -324,6 +327,18 @@ const ACTIONS = {
 };
 
 async function act(action) {
+  // The Today tab's row actions go to the day-check route (today.js); a
+  // failure shows in the same place as any other.
+  if (action && typeof action.type === 'string' && action.type.startsWith('today:')) {
+    actionError = '';
+    const res = await today.act(action);
+    if (!res.ok) {
+      if (res.state === 'signIn') status = 'signIn';
+      actionError = res.error || 'That did not save';
+      emit();
+    }
+    return res.ok ? { ok: true, data: res.data } : { ok: false, error: actionError };
+  }
   const make = action && ACTIONS[action.type];
   if (!make) return { ok: false, error: 'Unknown action' };
   // What a claim writes, so the row shows as mine at once.
@@ -403,13 +418,15 @@ function setWindowState({ open, focused }) {
   const was = `${windowOpen}${windowFocused}`;
   windowOpen = Boolean(open);
   windowFocused = Boolean(open && focused);
+  today.setWindowState({ open: windowOpen });
   // Coming to the window is when it should be freshest.
   if (was !== `${windowOpen}${windowFocused}` && windowOpen && (status === 'ok' || status === 'idle')) pollNow();
 }
 
 // ── Lifecycle ──────────────────────────────────────────────────────────────
 
-function init({ portals, config }) {
+// openToday: opens this window on the Today tab (the "list is ready" card).
+function init({ portals, config, openToday }) {
   const portal = config && portals.find((p) => p.id === config.portal);
   if (!portal) {
     status = 'off';
@@ -422,9 +439,19 @@ function init({ portals, config }) {
   const email = config.email && portals.find((p) => p.id === config.email);
   emailBase = email ? email.url : null;
   schedule(FIRST_POLL_DELAY_MS);
+  // The day check rides this module's Controller and session.
+  // config.dayCheck: the route's path, or false when switched off.
+  today.init({
+    request,
+    path: config.dayCheck,
+    portalId: portal.id,
+    emit,
+    openToday
+  });
 }
 
 function dispose() {
+  today.dispose();
   clearTimeout(timer);
   timer = null;
   listeners = [];

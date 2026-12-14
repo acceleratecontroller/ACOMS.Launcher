@@ -140,7 +140,15 @@ function loadConfig() {
             portal: tasksRaw.portal,
             sync: typeof tasksRaw.sync === 'string' ? tasksRaw.sync : undefined,
             jobs: tasksRaw.jobs && typeof tasksRaw.jobs === 'object' ? tasksRaw.jobs : undefined,
-            email: typeof tasksRaw.email === 'string' ? tasksRaw.email : undefined
+            email: typeof tasksRaw.email === 'string' ? tasksRaw.email : undefined,
+            // The Today tab (today.js): on by default; a path overrides the
+            // route, false switches it off.
+            dayCheck:
+              tasksRaw.dayCheck === false
+                ? false
+                : typeof tasksRaw.dayCheck === 'string' && tasksRaw.dayCheck.startsWith('/')
+                  ? tasksRaw.dayCheck
+                  : undefined
           }
         : null;
     // Optional leave block: the leave request cards (leave.js). No block, no cards.
@@ -1406,7 +1414,7 @@ if (!gotLock) {
         tasksWindow.webContents.send('tasks:changed', snapshot);
       }
     });
-    tasks.init({ portals, config: tasksConfig });
+    tasks.init({ portals, config: tasksConfig, openToday: () => openTasks('tab:today') });
 
     // Leave: a card with Approve / Reject for the approver a request is
     // flagged to, and a card back to the person with the answer. Its own
