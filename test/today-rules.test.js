@@ -62,7 +62,7 @@ test('the four groups: urgent and important, urgent, important, everything else'
   assert.strictEqual(T.bandOf(item({}), DAY), 'b4');
   assert.deepStrictEqual(
     T.BANDS.map((b) => b.name),
-    ['Urgent and important', 'Urgent', 'Important', 'Everything else']
+    ['Clients waiting', 'Urgent and important', 'Urgent', 'Important', 'Everything else']
   );
 });
 
@@ -127,7 +127,7 @@ test('buildView groups each queue, hides empty groups, and sorts by due date', (
   assert.strictEqual(mine.key, 'mine');
   assert.deepStrictEqual(mine.bands.map((b) => b.key), ['b1', 'b3']);
   assert.deepStrictEqual(mine.bands[0].items.map((i) => i.id), ['b', 'a']);
-  assert.deepStrictEqual(mine.tiles, { b1: 2, b2: 0, b3: 1, b4: 0 });
+  assert.deepStrictEqual(mine.tiles, { b0: 0, b1: 2, b2: 0, b3: 1, b4: 0 });
   assert.deepStrictEqual(company.bands.map((b) => b.key), ['b4']);
 });
 
@@ -153,10 +153,10 @@ test('a tile shows only its group; tile counts follow the type, from and search 
   assert.strictEqual(one.show, 'b2');
 
   const emails = T.buildView(d, { source: 'email' }).queues[0];
-  assert.deepStrictEqual(emails.tiles, { b1: 1, b2: 1, b3: 0, b4: 0 });
+  assert.deepStrictEqual(emails.tiles, { b0: 0, b1: 1, b2: 1, b3: 0, b4: 0 });
 
   const outside = T.buildView(d, { source: 'email', origin: 'external' }).queues[0];
-  assert.deepStrictEqual(outside.tiles, { b1: 1, b2: 0, b3: 0, b4: 0 });
+  assert.deepStrictEqual(outside.tiles, { b0: 0, b1: 1, b2: 0, b3: 0, b4: 0 });
 
   const found = T.buildView(d, { search: 'a1209' });
   assert.strictEqual(found.shown, 1);
@@ -352,4 +352,23 @@ test('the BAU switch narrows the Yours side to standing work and leaves the comp
   assert.strictEqual(on.queues[0].total, 1);
   assert.strictEqual(on.queues[0].bands[0].items[0].title, 'Admin timesheets');
   assert.strictEqual(on.queues[1].total, 1);
+});
+
+test('a client waiting goes in its own first group, longest wait first, whatever its marks', () => {
+  const data = T.parseDayCheck({
+    enabled: true,
+    day: '2026-12-14',
+    items: [
+      { id: '1', queue: 'mine', title: 'asked last week', waiting: 'client', waitingSince: '2026-12-07', daysWaiting: 7 },
+      { id: '2', queue: 'mine', title: 'asked a month ago', waiting: 'client', waitingSince: '2026-11-14', daysWaiting: 30, urgent: true, important: true },
+      { id: '3', queue: 'mine', title: 'internal and urgent', waiting: 'colleague', urgent: true, important: true },
+      { id: '4', queue: 'mine', title: 'client, no date', waiting: 'client' }
+    ]
+  });
+  const view = T.buildView(data, {});
+  const q = view.queues[0];
+  assert.strictEqual(q.bands[0].key, 'b0');
+  assert.deepStrictEqual(q.bands[0].items.map((i) => i.title), ['asked a month ago', 'asked last week', 'client, no date']);
+  assert.strictEqual(q.tiles.b0, 3);
+  assert.strictEqual(q.tiles.b1, 1);
 });

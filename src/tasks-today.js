@@ -252,6 +252,9 @@ function todayRow(item, day) {
   if (item.owner) bits.push(el('b', 'trow__owner', item.owner));
   if (item.money) bits.push(el('b', 'trow__money', item.money));
   if (item.job) bits.push(el('span', null, item.job));
+  if (item.waiting === 'client' && item.daysWaiting !== null) {
+    bits.push(el('span', 'trow__waiting', item.daysWaiting === 0 ? 'asked today' : `waiting ${item.daysWaiting} day${item.daysWaiting === 1 ? '' : 's'}`));
+  }
   if (item.daysOnList > 0) bits.push(el('span', null, `on the list ${item.daysOnList} day${item.daysOnList === 1 ? '' : 's'}`));
   for (const b of bits) meta.append(el('i', 'trow__dot'), b);
   body.append(meta);

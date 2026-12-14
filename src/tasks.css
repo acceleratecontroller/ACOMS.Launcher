@@ -2391,7 +2391,7 @@ button.qfield__hint:hover {
 
 .ttiles {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   gap: 8px;
 }
 
@@ -2833,4 +2833,19 @@ button.qfield__hint:hover {
   opacity: 1;
   outline: 2px solid currentColor;
   outline-offset: 1px;
+}
+
+/* Today: the Clients waiting group, above the other four */
+.ttile--b0 {
+  border-left-color: var(--text);
+}
+.tband--b0 {
+  border-left-color: var(--text);
+}
+.tband--b0 .trow__title {
+  font-weight: 700;
+}
+.trow__waiting {
+  font-weight: 700;
+  color: var(--danger);
 }
