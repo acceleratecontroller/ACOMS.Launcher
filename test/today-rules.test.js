@@ -334,3 +334,22 @@ test('inside a group, a row from outside ACOMS comes before one between colleagu
   const sorted = [...rows].sort(T.compareItems).map((r) => r.title);
   assert.deepStrictEqual(sorted, ['client, due later', 'task, no origin', 'colleague, due sooner']);
 });
+
+test('the BAU switch narrows the Yours side to standing work and leaves the company side alone', () => {
+  const data = T.parseDayCheck({
+    enabled: true,
+    day: '2026-12-14',
+    items: [
+      { id: '1', queue: 'mine', title: 'Admin timesheets', bau: true, urgent: true, important: true },
+      { id: '2', queue: 'mine', title: 'Quote for a client', urgent: true, important: true },
+      { id: '3', queue: 'company', title: 'Vac truck', urgent: true, important: true }
+    ]
+  });
+  const off = T.buildView(data, {});
+  assert.strictEqual(off.queues[0].total, 2);
+  assert.strictEqual(off.queues[0].bauCount, 1);
+  const on = T.buildView(data, { bau: true });
+  assert.strictEqual(on.queues[0].total, 1);
+  assert.strictEqual(on.queues[0].bands[0].items[0].title, 'Admin timesheets');
+  assert.strictEqual(on.queues[1].total, 1);
+});

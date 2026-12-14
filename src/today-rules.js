@@ -176,6 +176,9 @@
         queue: i.queue === 'company' ? 'company' : 'mine',
         urgent: i.urgent === true,
         important: i.important === true,
+        // Business as usual: the person's own standing work (recurring tasks,
+        // and lines they add). Controller sets it; the BAU switch shows only these.
+        bau: i.bau === true,
         due: isDay(i.due) ? i.due : null,
         title: str(i.title),
         need: str(i.need),
@@ -260,6 +263,7 @@
       origin: '',
       search: '',
       showDealt: false,
+      bau: false,
       show: {},
       ...(filters || {})
     };
@@ -287,7 +291,10 @@
 
     const shown = base.filter((i) => matches(i, f));
     const queues = QUEUES.map((q) => {
-      const mine = shown.filter((i) => i.queue === q.key);
+      // The BAU switch narrows the Yours side only (Dion, 2026-12-14: "just a
+      // normal my day thing with just stuff that is my job"). The company side
+      // is left as it is.
+      const mine = shown.filter((i) => i.queue === q.key && (!(f.bau && q.key === 'mine') || i.bau));
       const show = f.show && BANDS.some((b) => b.key === f.show[q.key]) ? f.show[q.key] : null;
       const bands = BANDS.map((b) => ({
         ...b,
@@ -300,6 +307,8 @@
         show,
         tiles,
         total: mine.length,
+        bauCount: q.key === 'mine' ? shown.filter((i) => i.queue === 'mine' && i.bau).length : 0,
+        bauOn: q.key === 'mine' && Boolean(f.bau),
         // A group left empty hides; a chosen tile shows only its group.
         bands: bands.filter((b) => b.items.length > 0 && (!show || show === b.key))
       };
