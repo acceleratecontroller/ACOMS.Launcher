@@ -2791,3 +2791,36 @@ button.qfield__hint:hover {
     display: none;
   }
 }
+
+/* Today: the BAU switch on the Yours side */
+.tbau {
+  margin-top: 8px;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 12px;
+  font: inherit;
+  font-weight: 600;
+  color: inherit;
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  opacity: 0.85;
+  cursor: pointer;
+}
+.tbau:hover {
+  opacity: 1;
+}
+.tbau__n {
+  font-variant-numeric: tabular-nums;
+}
+.tbau__sub {
+  font-weight: 400;
+  font-size: 0.9em;
+  opacity: 0.75;
+}
+.tbau--on {
+  opacity: 1;
+  outline: 2px solid currentColor;
+  outline-offset: 1px;
+}

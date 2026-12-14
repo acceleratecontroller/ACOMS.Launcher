@@ -171,6 +171,19 @@ function todayQueue(data, view, q) {
     tiles.append(t);
   }
   head.append(tiles);
+  // The BAU switch: only on the Yours side, and only when there is BAU work on the list.
+  if (q.key === 'mine' && (q.bauCount > 0 || q.bauOn)) {
+    const bau = el('button', `tbau${q.bauOn ? ' tbau--on' : ''}`);
+    bau.type = 'button';
+    bau.setAttribute('aria-pressed', q.bauOn ? 'true' : 'false');
+    bau.title = q.bauOn ? 'Show everything again' : 'Show only my standing work';
+    bau.append(el('span', 'tbau__name', 'BAU'), el('b', 'tbau__n', String(q.bauCount)), el('span', 'tbau__sub', 'just my standing work'));
+    bau.addEventListener('click', () => {
+      ui.today.bau = !ui.today.bau;
+      render();
+    });
+    head.append(bau);
+  }
   if (q.show) {
     const note = el('p', 'tqueue__showing', 'Showing one group. ');
     const all = el('button', 'linkbtn', 'Show all');

@@ -30,7 +30,7 @@ const ui = {
   recMonth: null, // { y, m } shown in the calendar; null = this month
   // Today (tasks-today.js): the Type / From chips, the search, a tile chosen
   // per queue, whether dealt-with rows show, and which folds are open.
-  today: { source: '', origin: '', search: '', showDealt: false, show: { mine: null, company: null }, open: new Set() },
+  today: { source: '', origin: '', search: '', showDealt: false, bau: false, show: { mine: null, company: null }, open: new Set() },
   dialog: null // { kind: 'task' | 'recurring' | 'note' | 'confirm', ... }
 };
 
