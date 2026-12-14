@@ -32,7 +32,12 @@
     }
   ];
 
+  // Clients waiting comes first, above everything (Dion, 2026-12-14: "our
+  // company cares and prioritises our clients and their needs so if they need
+  // something or are waiting on us that is our highest priority"). A row is in
+  // it when Controller says a client is waiting, whatever its two marks say.
   const BANDS = [
+    { key: 'b0', name: 'Clients waiting', hint: 'Longest wait first' },
     { key: 'b1', name: 'Urgent and important', hint: 'Do these first' },
     { key: 'b2', name: 'Urgent', hint: 'Quick to clear, on a clock' },
     { key: 'b3', name: 'Important', hint: 'Give these a day' },
@@ -73,6 +78,7 @@
   }
 
   function bandOf(item, day) {
+    if (item && item.waiting === 'client') return 'b0';
     const u = isUrgent(item, day);
     const i = Boolean(item && item.important === true);
     if (u && i) return 'b1';
@@ -148,6 +154,14 @@
     return String(a.title || '').localeCompare(String(b.title || ''));
   }
 
+  // Longest wait first; a row with no date for the ask goes after the dated ones.
+  function compareWaiting(a, b) {
+    const as = isDay(a.waitingSince) ? a.waitingSince : '9999-99-99';
+    const bs = isDay(b.waitingSince) ? b.waitingSince : '9999-99-99';
+    if (as !== bs) return as < bs ? -1 : 1;
+    return compareItems(a, b);
+  }
+
   // ── The answer from Controller ─────────────────────────────────────────────
 
   const arr = (v) => (Array.isArray(v) ? v : []);
@@ -179,6 +193,9 @@
         // Business as usual: the person's own standing work (recurring tasks,
         // and lines they add). Controller sets it; the BAU switch shows only these.
         bau: i.bau === true,
+        waiting: i.waiting === 'client' || i.waiting === 'colleague' ? i.waiting : null,
+        waitingSince: isDay(i.waitingSince) ? i.waitingSince : null,
+        daysWaiting: Number.isFinite(Number(i.daysWaiting)) && i.daysWaiting !== null ? Math.max(0, Math.floor(Number(i.daysWaiting))) : null,
         due: isDay(i.due) ? i.due : null,
         title: str(i.title),
         need: str(i.need),
@@ -298,7 +315,8 @@
       const show = f.show && BANDS.some((b) => b.key === f.show[q.key]) ? f.show[q.key] : null;
       const bands = BANDS.map((b) => ({
         ...b,
-        items: mine.filter((i) => bandOf(i, day) === b.key).sort(compareItems)
+        // Clients waiting is ordered by how long they have waited, not by due date.
+        items: mine.filter((i) => bandOf(i, day) === b.key).sort(b.key === 'b0' ? compareWaiting : compareItems)
       }));
       const tiles = {};
       for (const b of bands) tiles[b.key] = b.items.length;
@@ -483,6 +501,7 @@
     sourceLabel,
     itemText,
     compareItems,
+    compareWaiting,
     parseDayCheck,
     header,
     matches,
