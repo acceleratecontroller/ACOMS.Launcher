@@ -372,3 +372,104 @@ test('a client waiting goes in its own first group, longest wait first, whatever
   assert.strictEqual(q.tiles.b0, 3);
   assert.strictEqual(q.tiles.b1, 1);
 });
+
+// ── Finding the email in Outlook ────────────────────────────────────────────
+
+const LINK = 'https://outlook.office365.com/owa/?ItemID=AAMk123&exvsurl=1&viewmodel=ReadMessageItem';
+
+test('find is carried through: the real subject, sender, day, mailbox and an Outlook link', () => {
+  const d = list([
+    {
+      id: 'e1',
+      title: 'Retitled row',
+      find: { subject: '  RE: A1209 Halifax PO 4500123  ', from: 'bob@client.com.au', date: '2026-12-14', mailbox: 'dion', link: LINK }
+    }
+  ]);
+  assert.deepStrictEqual(d.items[0].find, {
+    subject: '  RE: A1209 Halifax PO 4500123  ',
+    from: 'bob@client.com.au',
+    date: '2026-12-14',
+    mailbox: 'dion',
+    link: LINK
+  });
+  const office = list([{ id: 'e2', find: { subject: 'S', link: 'https://outlook.office.com/mail/id/x' } }]);
+  assert.strictEqual(office.items[0].find.link, 'https://outlook.office.com/mail/id/x');
+});
+
+test('find: missing, or with no subject, is null; nulls stay null; a non-Outlook link is dropped', () => {
+  const d = list([
+    { id: 'a' },
+    { id: 'b', find: null },
+    { id: 'c', find: { subject: '', from: 'x@y.z' } },
+    { id: 'd', find: { from: 'x@y.z' } },
+    { id: 'e', find: 'RE: something' },
+    { id: 'f', find: { subject: 'S', from: null, date: null, mailbox: null, link: null } },
+    { id: 'g', find: { subject: 'S', date: '14/12/2026', link: 'https://evil.example.com/outlook.office365.com/' } },
+    { id: 'h', find: { subject: 'S', link: 'https://outlook.office365.com.evil.com/x' } },
+    { id: 'i', find: { subject: 'S', link: 'javascript:alert(1)' } },
+    { id: 'j', find: { subject: 'S', link: 'http://outlook.office365.com/owa/' } }
+  ]);
+  const byId = Object.fromEntries(d.items.map((i) => [i.id, i.find]));
+  assert.strictEqual(byId.a, null);
+  assert.strictEqual(byId.b, null);
+  assert.strictEqual(byId.c, null);
+  assert.strictEqual(byId.d, null);
+  assert.strictEqual(byId.e, null);
+  assert.deepStrictEqual(byId.f, { subject: 'S', from: null, date: null, mailbox: null, link: null });
+  assert.strictEqual(byId.g.date, null);
+  for (const k of ['g', 'h', 'i', 'j']) assert.strictEqual(byId[k].link, null, k);
+});
+
+test('the email line: full, partial, and the requests inbox', () => {
+  assert.strictEqual(
+    T.findLine({ subject: 'RE: PO 4500123', from: 'bob@client.com.au', date: '2026-12-14', mailbox: 'dion', link: null }),
+    'Email: "RE: PO 4500123" from bob@client.com.au, 14 Dec, in dion\'s mailbox'
+  );
+  assert.strictEqual(T.findLine({ subject: 'Quote', from: null, date: null, mailbox: null, link: null }), 'Email: "Quote"');
+  assert.strictEqual(T.findLine({ subject: 'Quote', from: null, date: '2026-12-01', mailbox: 'warrick' }), 'Email: "Quote" 1 Dec, in warrick\'s mailbox');
+  assert.strictEqual(
+    T.findLine({ subject: 'New RFQ', from: 'a@b.com', date: null, mailbox: 'accelerate_requests' }),
+    'Email: "New RFQ" from a@b.com, in the requests inbox'
+  );
+  assert.strictEqual(T.findLine(null), '');
+  // The subject is its own part, so the window can draw it in normal weight.
+  const parts = T.findParts({ subject: 'Quote', from: 'a@b.com' });
+  assert.deepStrictEqual(parts.filter((p) => p.subject).map((p) => p.text), ['Quote']);
+});
+
+test('the search box finds a row by the real subject and sender', () => {
+  const d = list([
+    { id: 'e1', title: 'Chase the Halifax order', find: { subject: 'RE: Purchase Order 4500123', from: 'jelena@ugl.com.au' } },
+    { id: 'e2', title: 'Something else' }
+  ]);
+  assert.deepStrictEqual(T.buildView(d, { search: 'purchase order 45' }).queues[0].total, 1);
+  assert.strictEqual(T.matches(d.items[0], { search: 'jelena@ugl' }), true);
+  assert.strictEqual(T.matches(d.items[1], { search: 'purchase order' }), false);
+});
+
+test('Open in Outlook: the main process looks the link up by id and only ever gets an Outlook one', () => {
+  const d = list([
+    { id: 'e1', find: { subject: 'S', link: LINK } },
+    { id: 'e2', find: { subject: 'S', link: null } },
+    { id: 'e3' }
+  ]);
+  assert.strictEqual(T.outlookLinkFor(d, 'e1'), LINK);
+  assert.strictEqual(T.outlookLinkFor(d, 'e2'), null);
+  assert.strictEqual(T.outlookLinkFor(d, 'e3'), null);
+  assert.strictEqual(T.outlookLinkFor(d, 'nope'), null);
+  assert.strictEqual(T.outlookLinkFor(null, 'e1'), null);
+  // A list altered after parsing still cannot open anything else.
+  const bad = { ...d, items: [{ id: 'e1', find: { subject: 'S', link: 'https://example.com/' } }] };
+  assert.strictEqual(T.outlookLinkFor(bad, 'e1'), null);
+  assert.strictEqual(T.isOutlookLink(LINK), true);
+  assert.strictEqual(T.isOutlookLink('https://outlook.office.com/mail/'), true);
+  assert.strictEqual(T.isOutlookLink('https://outlook.live.com/mail/'), false);
+  assert.strictEqual(T.isOutlookLink(null), false);
+});
+
+test('Copy subject hands the clipboard plain text, at most 500 characters', () => {
+  assert.strictEqual(T.copyText('RE: PO 4500123'), 'RE: PO 4500123');
+  assert.strictEqual(T.copyText('x'.repeat(900)).length, 500);
+  assert.strictEqual(T.copyText(null), '');
+  assert.strictEqual(T.copyText({ subject: 'x' }), '');
+});

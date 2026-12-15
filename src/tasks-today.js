@@ -259,6 +259,8 @@ function todayRow(item, day) {
   for (const b of bits) meta.append(el('i', 'trow__dot'), b);
   body.append(meta);
 
+  if (item.find) body.append(findRow(item));
+
   if (item.evidence && item.evidence.length) {
     const ul = el('ul', 'trow__evlist');
     ul.append(...item.evidence.map((e) => el('li', null, e)));
@@ -284,6 +286,47 @@ function todayRow(item, day) {
   body.append(actions);
   row.append(body);
   return row;
+}
+
+// ── The email line: find the real email in Outlook ─────────────────────────
+// Rows are retitled, so each one with an email says the email's own subject,
+// sender, day and mailbox, with Copy subject and (when the copy is in the
+// person's own mailbox) Open in Outlook. Always on screen, never on hover.
+
+// The row whose subject was just copied, so a redraw in the next 1.5 s still
+// says "Copied".
+let todayCopied = { id: null, until: 0 };
+let todayCopiedTimer = null;
+
+function findRow(item) {
+  const f = item.find;
+  const line = el('div', 'trow__find');
+  const text = el('span', 'trow__findtext');
+  for (const p of T.findParts(f)) text.append(p.subject ? el('span', 'trow__subject', p.text) : document.createTextNode(p.text));
+  line.append(text);
+
+  const copied = todayCopied.id === item.id && Date.now() < todayCopied.until;
+  const copy = smallButton(copied ? 'Copied' : 'Copy subject', '', 'Copy the email subject, to paste into Outlook search', async () => {
+    const ok = await window.acomsTasks.copyText(f.subject);
+    if (!ok) return;
+    todayCopied = { id: item.id, until: Date.now() + 1500 };
+    copy.textContent = 'Copied';
+    clearTimeout(todayCopiedTimer);
+    todayCopiedTimer = setTimeout(() => {
+      todayCopied = { id: null, until: 0 };
+      render();
+    }, 1500);
+  });
+  const tools = el('span', 'trow__findtools');
+  tools.append(copy);
+  if (f.link) {
+    // Only the row's id goes to the main process; it finds and checks the link.
+    tools.append(smallButton('Open in Outlook', '', 'Open this email in Outlook on the web', () => window.acomsTasks.openEmail(item.id)));
+  } else {
+    tools.append(el('span', 'trow__findhint', 'Search this subject in Outlook'));
+  }
+  line.append(tools);
+  return line;
 }
 
 function renderTodayFoot(data) {

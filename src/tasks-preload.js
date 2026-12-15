@@ -30,6 +30,13 @@ contextBridge.exposeInMainWorld('acomsTasks', {
   // The Project (WIP job) search: [{ value, sublabel }].
   searchJobs: (q) => ipcRenderer.invoke('tasks:search-jobs', q),
 
+  // The Today tab's email line. copyText puts plain text on the clipboard
+  // (the main process caps it at 500 characters); openEmail sends only a
+  // row's id, and the main process finds and checks that row's Outlook link.
+  // Both resolve to true when it was done.
+  copyText: (text) => ipcRenderer.invoke('tasks:copy-text', typeof text === 'string' ? text : ''),
+  openEmail: (itemId) => ipcRenderer.invoke('tasks:today-open-email', String(itemId || '')),
+
   clearError: () => ipcRenderer.invoke('tasks:clear-error'),
   retry: () => ipcRenderer.invoke('tasks:retry'),
   // Session expired: open Controller's window to sign in.

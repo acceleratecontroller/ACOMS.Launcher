@@ -170,6 +170,13 @@ async function act(action) {
   };
 }
 
+// "Open in Outlook" on a row: the window sends only the row's id; the link is
+// read from this module's own copy of the list and must be Outlook on the web
+// (today-rules.outlookLinkFor). Null means nothing is opened.
+function outlookLink(id) {
+  return rules.outlookLinkFor(data, id);
+}
+
 function setWindowState({ open }) {
   const was = windowOpen;
   windowOpen = Boolean(open);
@@ -206,4 +213,4 @@ function dispose() {
   resumeTimer = null;
 }
 
-module.exports = { init, dispose, snapshot, act, pollNow, setWindowState };
+module.exports = { init, dispose, snapshot, act, pollNow, setWindowState, outlookLink };

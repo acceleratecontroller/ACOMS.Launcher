@@ -398,6 +398,14 @@ that answers `enabled: false` means no tab and nothing else happens.
   red, the coming week amber, later plain, No date grey), the title, what it
   needs, who it is from and who had the last word, who has it now, money, job,
   how many days it has been on the list, and its evidence (folded).
+- A row about an email also says which email it is, under the meta line:
+  `Email: "<its own subject>" from <sender>, 14 Dec, in dion's mailbox`, since
+  the row's title is reworded. **Copy subject** puts that subject, word for
+  word, on the clipboard to paste into Outlook's search (the button says
+  **Copied** for a moment). **Open in Outlook** shows only when the email is in
+  your own mailbox and opens it in Outlook on the web in the browser; otherwise
+  the line says "Search this subject in Outlook". Older Controllers send no
+  email details, and then nothing extra shows.
 - The buttons on every row are always shown: **Done**, **Add to my tasks**,
   **Give to a person** (type a name, Up / Down and Enter), **ACOMS task**
   (Critical or Routine) and **Not ours**. A row made into a task says **Task
