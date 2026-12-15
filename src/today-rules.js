@@ -129,6 +129,10 @@
       item.money,
       item.job,
       sourceLabel(item.source),
+      // The email's real subject and sender, so typing part of what Outlook
+      // shows finds the row.
+      item.find ? item.find.subject : '',
+      item.find ? item.find.from : '',
       ...(Array.isArray(item.evidence) ? item.evidence : [])
     ]
       .filter((v) => v !== null && v !== undefined && v !== '')
@@ -160,6 +164,79 @@
     const bs = isDay(b.waitingSince) ? b.waitingSince : '9999-99-99';
     if (as !== bs) return as < bs ? -1 : 1;
     return compareItems(a, b);
+  }
+
+  // ── Finding the email in Outlook ───────────────────────────────────────────
+  // Rows are retitled, so the person could not find the real email (Dion,
+  // 2026-12-15: "there is nothing to quickly copy paste into my outlook to
+  // find something"). Controller sends `find`: the email's own subject, the
+  // sender, the day, the mailbox it sits in, and an Outlook-on-the-web link
+  // when the copy is in the signed-in person's own mailbox.
+
+  const OUTLOOK_PREFIXES = ['https://outlook.office365.com/', 'https://outlook.office.com/'];
+  // The most the clipboard is handed from this window in one go.
+  const COPY_MAX = 500;
+
+  // Only Outlook on the web may be opened from a row; anything else is no link.
+  function isOutlookLink(url) {
+    return typeof url === 'string' && OUTLOOK_PREFIXES.some((p) => url.startsWith(p));
+  }
+
+  const strOrNull = (v) => (typeof v === 'string' && v.trim() ? v.trim() : null);
+
+  function parseFind(f) {
+    if (!f || typeof f !== 'object' || Array.isArray(f)) return null;
+    if (typeof f.subject !== 'string' || !f.subject.trim()) return null;
+    return {
+      // Word for word: the person pastes it into Outlook's search.
+      subject: f.subject,
+      from: strOrNull(f.from),
+      date: isDay(f.date) ? f.date : null,
+      mailbox: strOrNull(f.mailbox),
+      link: isOutlookLink(f.link) ? f.link : null
+    };
+  }
+
+  // The one line under the meta line, as parts so the subject can be drawn in
+  // normal weight: [{ text, subject? }]. Empty when the row has no `find`.
+  //   Email: "<subject>" from <from>, 14 Dec, in dion's mailbox
+  function findParts(find) {
+    if (!find || !find.subject) return [];
+    const parts = [{ text: 'Email: "' }, { text: find.subject, subject: true }, { text: '"' }];
+    const tail = [];
+    if (find.from) tail.push(` from ${find.from}`);
+    if (find.date) {
+      const nice = niceDay(find.date).split(' ').slice(1).join(' ');
+      tail.push(`${tail.length ? ',' : ''} ${nice}`);
+    }
+    if (find.mailbox) {
+      const where = find.mailbox === 'accelerate_requests' ? 'the requests inbox' : `${find.mailbox}'s mailbox`;
+      tail.push(`${tail.length ? ',' : ''} in ${where}`);
+    }
+    if (tail.length) parts.push({ text: tail.join('') });
+    return parts;
+  }
+
+  function findLine(find) {
+    return findParts(find)
+      .map((p) => p.text)
+      .join('');
+  }
+
+  // What "Copy subject" puts on the clipboard: plain text, capped.
+  function copyText(text) {
+    if (typeof text !== 'string') return '';
+    return text.slice(0, COPY_MAX);
+  }
+
+  // The Outlook link of one row, looked up by id in the main process's own
+  // copy of the list (the window never hands over an address). Null unless it
+  // is an Outlook-on-the-web link.
+  function outlookLinkFor(data, id) {
+    if (!data || !data.enabled || id === undefined || id === null) return null;
+    const item = (data.items || []).find((i) => i.id === String(id));
+    const link = item && item.find ? item.find.link : null;
+    return isOutlookLink(link) ? link : null;
   }
 
   // ── The answer from Controller ─────────────────────────────────────────────
@@ -207,6 +284,8 @@
         money: str(i.money),
         job: str(i.job),
         evidence: arr(i.evidence).map(str).filter(Boolean),
+        // Older Controllers send no `find`: then null, and nothing new shows.
+        find: parseFind(i.find),
         firstSeenDay: isDay(i.firstSeenDay) ? i.firstSeenDay : null,
         daysOnList: Math.max(0, Math.floor(Number(i.daysOnList) || 0)),
         state: STATES.includes(i.state) ? i.state : 'open',
@@ -503,6 +582,14 @@
     compareItems,
     compareWaiting,
     parseDayCheck,
+    OUTLOOK_PREFIXES,
+    COPY_MAX,
+    isOutlookLink,
+    parseFind,
+    findParts,
+    findLine,
+    copyText,
+    outlookLinkFor,
     header,
     matches,
     buildView,

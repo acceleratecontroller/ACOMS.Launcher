@@ -2683,6 +2683,41 @@ button.qfield__hint:hover {
   font-variant-numeric: tabular-nums;
 }
 
+/* The email's own subject, sender, day and mailbox, to find it in Outlook.
+   Muted like the meta line; the subject itself in normal weight and colour so
+   it reads. Wraps, never clipped; the buttons are always on screen. */
+.trow__find {
+  margin-top: 5px;
+  font-size: 12px;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.trow__findtext {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.trow__subject {
+  color: var(--text);
+  font-weight: 400;
+}
+
+.trow__findtools {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.trow__findhint {
+  color: var(--muted);
+}
+
 .trow__ev {
   margin-top: 5px;
   font-size: 12px;

@@ -470,5 +470,7 @@ module.exports = {
   searchJobs,
   clearError,
   setWindowState,
+  // The Today tab's "Open in Outlook": the checked link of one row, or null.
+  todayOutlookLink: (itemId) => today.outlookLink(itemId),
   status: () => status
 };

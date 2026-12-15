@@ -47,6 +47,7 @@ const tasks = require('./tasks');
 const leave = require('./leave');
 const chatFiles = require('./chat-files');
 const chatCopy = require('./chat-copy');
+const todayRules = require('./today-rules');
 const popup = require('./popup');
 const attention = require('./attention');
 const autostart = require('./autostart');
@@ -1242,6 +1243,26 @@ ipcMain.handle('tasks:clear-error', () => tasks.clearError());
 ipcMain.handle('tasks:retry', () => tasks.pollNow());
 ipcMain.handle('tasks:sign-in', () => {
   if (tasksConfig) openPortal(tasksConfig.portal);
+});
+// The Today tab's "Copy subject": only the Tasks window may ask, only for
+// plain text, at most 500 characters (today-rules.copyText).
+ipcMain.handle('tasks:copy-text', (event, text) => {
+  if (!tasksWindow || tasksWindow.isDestroyed() || event.sender !== tasksWindow.webContents) return false;
+  const words = todayRules.copyText(text);
+  if (!words) return false;
+  clipboard.writeText(words);
+  return true;
+});
+// The Today tab's "Open in Outlook": the window sends a row's id, never an
+// address. The link comes from today.js's own copy of the list and is
+// checked again here before the default browser is asked to open it.
+ipcMain.handle('tasks:today-open-email', (event, itemId) => {
+  if (!tasksWindow || tasksWindow.isDestroyed() || event.sender !== tasksWindow.webContents) return false;
+  if (typeof itemId !== 'string' || !itemId) return false;
+  const link = tasks.todayOutlookLink(itemId);
+  if (!todayRules.isOutlookLink(link)) return false;
+  shell.openExternal(link);
+  return true;
 });
 
 ipcMain.handle('settings:get', () => store.getSettings());
