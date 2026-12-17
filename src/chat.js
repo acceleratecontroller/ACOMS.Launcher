@@ -76,6 +76,12 @@ let firstPollDone = false;
 let active = null; // { conversationId } | { toIdentityId }
 let activeMessages = [];
 let activeLoading = false;
+// The messages before the ones loaded (Dion 2026-12-17: the window only ever
+// held the newest 50). Scrolling up asks for a page at a time, back to the
+// first message. `threadSeq` goes up each time a thread is opened, so a page
+// for the last one never lands in this one.
+let older = { hasMore: false, loading: false, failed: false };
+let threadSeq = 0;
 let sendError = '';
 let sending = ''; // "Sending 2 files…" while an upload is under way
 // A search result opened: the message to scroll to and flash once.
@@ -108,6 +114,7 @@ function snapshot() {
     active,
     activeMessages,
     activeLoading,
+    older,
     sendError,
     sending,
     highlightId,
@@ -409,32 +416,78 @@ async function markRead(conversationId) {
   });
 }
 
+// What the server sends at most: one page of older messages, and one `from`.
+const OLDER_PAGE = 100;
+const FROM_PAGE = 500;
+
 // opts.at: open the thread AT an older message (a search result) — load from
 // its time to now, and flash it once it is drawn.
 async function selectConversation(conversationId, opts = {}) {
   if (typeof conversationId !== 'string' || !conversationId) return;
+  const seq = ++threadSeq;
   active = { conversationId };
   activeMessages = [];
   activeLoading = true;
+  older = { hasMore: false, loading: false, failed: false };
   sendError = '';
   highlightId = opts.at && typeof opts.at.id === 'string' ? opts.at.id : null;
   emit();
 
   const from = opts.at && typeof opts.at.createdAt === 'string' ? opts.at.createdAt : null;
-  const res = await request(
-    `/api/chat/conversations/${encodeURIComponent(conversationId)}/messages${
-      from ? `?from=${encodeURIComponent(from)}` : ''
-    }`
-  );
+  const path = `/api/chat/conversations/${encodeURIComponent(conversationId)}/messages`;
+  const res = await request(from ? `${path}?from=${encodeURIComponent(from)}` : path);
   // The person may have clicked elsewhere while this was in flight.
-  if (!active || active.conversationId !== conversationId) return;
+  if (seq !== threadSeq) return;
+
+  // From an old message to now can be more than the server sends at once:
+  // keep asking until it catches up, so there is no hole in the middle.
+  let loaded = res.ok ? mergeMessages([], res.data.messages || []) : [];
+  let caughtUp = true;
+  let page = loaded.length;
+  while (from && page >= FROM_PAGE) {
+    const next = await request(`${path}?from=${encodeURIComponent(loaded[loaded.length - 1].createdAt)}`);
+    if (seq !== threadSeq) return;
+    if (!next.ok) {
+      caughtUp = false;
+      break;
+    }
+    const had = loaded.length;
+    loaded = mergeMessages(loaded, next.data.messages || []);
+    page = loaded.length === had ? 0 : (next.data.messages || []).length;
+  }
 
   activeLoading = false;
   if (res.ok) {
-    activeMessages = mergeMessages(activeMessages, res.data.messages || []);
+    activeMessages = mergeMessages(activeMessages, loaded);
+    older = { hasMore: Boolean(res.data.hasMore), loading: false, failed: false };
+    if (!caughtUp) sendError = 'Some newer messages did not load. Open this chat again';
     markRead(conversationId);
   } else {
     sendError = res.message || 'Could not load this conversation';
+  }
+  emit();
+}
+
+// The page of messages before the oldest one loaded.
+async function loadOlder() {
+  if (!active || !active.conversationId || activeLoading || activeMessages.length === 0) return;
+  if (!older.hasMore || older.loading) return;
+  const seq = threadSeq;
+  older = { hasMore: true, loading: true, failed: false };
+  emit();
+
+  const before = activeMessages[0].createdAt;
+  const res = await request(
+    `/api/chat/conversations/${encodeURIComponent(active.conversationId)}/messages?before=${encodeURIComponent(
+      before
+    )}&limit=${OLDER_PAGE}`
+  );
+  if (seq !== threadSeq) return;
+  if (res.ok) {
+    activeMessages = mergeMessages(activeMessages, res.data.messages || []);
+    older = { hasMore: Boolean(res.data.hasMore), loading: false, failed: false };
+  } else {
+    older = { hasMore: true, loading: false, failed: true };
   }
   emit();
 }
@@ -450,7 +503,9 @@ function selectPerson(identityId) {
     selectConversation(existing.id);
     return;
   }
+  threadSeq += 1;
   active = { toIdentityId: identityId };
+  older = { hasMore: false, loading: false, failed: false };
   highlightId = null;
   activeMessages = [];
   activeLoading = false;
@@ -811,6 +866,7 @@ module.exports = {
   pollNow,
   selectConversation,
   selectPerson,
+  loadOlder,
   send,
   sendAttention,
   editMessage,

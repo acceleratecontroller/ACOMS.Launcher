@@ -341,3 +341,17 @@ test('sync lists only people who have opened chat', () => {
   const book = new CallBook({ people: [{ identityId: 'a', name: 'A' }, { identityId: 'b', name: 'B' }] });
   assert.deepStrictEqual(book.sync('a', { calls: true }).people, []);
 });
+
+test('messages come a page at a time, back to the first', () => {
+  const { book, clock } = setup();
+  const conv = book.dmBetween('a', 'b');
+  for (let i = 0; i < 130; i += 1) {
+    book.addMessage({ conversationId: conv.id, senderId: 'a', body: String(i) });
+    clock.tick(1000);
+  }
+  const q = (s) => new URLSearchParams(s);
+  const newest = book.messagePage(conv.id, q(''));
+  assert.deepStrictEqual([newest.messages.length, newest.messages[0].body, newest.hasMore], [50, '80', true]);
+  const older = book.messagePage(conv.id, q(`before=${newest.messages[0].createdAt}&limit=100`));
+  assert.deepStrictEqual([older.messages.length, older.messages[0].body, older.hasMore], [80, '0', false]);
+});

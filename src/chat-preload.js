@@ -19,6 +19,8 @@ contextBridge.exposeInMainWorld('acomsChat', {
 
   selectConversation: (conversationId) => ipcRenderer.invoke('chat:select-conversation', conversationId),
   selectPerson: (identityId) => ipcRenderer.invoke('chat:select-person', identityId),
+  // The page of messages before the oldest one shown; arrives as a state change.
+  loadOlder: () => ipcRenderer.invoke('chat:load-older'),
   // A search result: open its conversation scrolled to it ({ id, createdAt }).
   openAt: (conversationId, message) => ipcRenderer.invoke('chat:open-at', conversationId, message),
 

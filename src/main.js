@@ -1152,6 +1152,7 @@ ipcMain.handle('portal:open-job-folder', async (event, number) => {
   }
   return res.ok ? res : { ...res, message: failureMessage(res) };
 });
+ipcMain.handle('chat:load-older', () => chat.loadOlder());
 ipcMain.handle('chat:select-person', (_event, id) => chat.selectPerson(id));
 ipcMain.handle('chat:send', (_event, text, files, opts) =>
   chat.send(text, cleanOutgoingFiles(files), opts && typeof opts === 'object' ? opts : {})

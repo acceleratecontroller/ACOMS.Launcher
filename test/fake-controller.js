@@ -153,6 +153,22 @@ class CallBook {
     return this.messages.filter((m) => m.conversationId === conversationId).map((m) => this.publicMessage(m));
   }
 
+  // The real route's three shapes: the newest page, the page `before` a moment,
+  // and everything `from` one (with a little before it), capped.
+  messagePage(conversationId, query) {
+    const all = this.messagesIn(conversationId);
+    const from = query && query.get('from');
+    if (from) {
+      const context = all.filter((m) => m.createdAt < from).slice(-10);
+      const rest = all.filter((m) => m.createdAt >= from).slice(0, 500);
+      return { messages: [...context, ...rest], hasMore: context.length === 10 };
+    }
+    const before = query && query.get('before');
+    const limit = Math.min(Number.parseInt((query && query.get('limit')) || '', 10) || 50, 100);
+    const page = (before ? all.filter((m) => m.createdAt < before) : all).slice(-limit);
+    return { messages: page, hasMore: page.length === limit };
+  }
+
   conversationFor(meId, c) {
     const otherId = c.members.find((x) => x !== meId);
     const other = this.person(otherId);
@@ -557,7 +573,7 @@ function route(book, meId, method, pathname, body, query) {
   if (method === 'GET' && (m = pathname.match(/^\/api\/chat\/conversations\/([^/]+)\/messages$/))) {
     const c = book.conversations.find((x) => x.id === decodeURIComponent(m[1]) && x.members.includes(meId));
     if (!c) throw new HttpError(404, { error: 'No such conversation' });
-    return [200, { messages: book.messagesIn(c.id) }];
+    return [200, book.messagePage(c.id, query)];
   }
   if (method === 'POST' && (m = pathname.match(/^\/api\/chat\/conversations\/([^/]+)\/read$/))) {
     const c = book.conversations.find((x) => x.id === decodeURIComponent(m[1]));
@@ -588,7 +604,6 @@ function route(book, meId, method, pathname, body, query) {
   if (method === 'GET' && pathname === '/__test/state') {
     return [200, { calls: [...book.calls.values()].map((c) => ({ ...book.publicCall(c), stats: c.stats })), messages: book.messages }];
   }
-  void query;
   throw new HttpError(404, { error: 'Not found' });
 }
 
@@ -601,6 +616,7 @@ async function startFake({ people, timeouts, iceServers, host = '127.0.0.1', log
   ];
   const book = new CallBook({ people: list, timeouts, iceServers });
   const servers = [];
+  const fake = { failNextOlder: false }; // set true: the next page of older messages fails
   const ports = {};
   for (const p of list) {
     if (p.port === null) continue; // a person with no Launcher (the busy test's third)
@@ -610,6 +626,10 @@ async function startFake({ people, timeouts, iceServers, host = '127.0.0.1', log
       let status = 200;
       let out;
       try {
+        if (fake.failNextOlder && url.searchParams.has('before')) {
+          fake.failNextOlder = false;
+          throw new HttpError(500, { error: 'Pretend trouble' });
+        }
         [status, out] = route(book, p.identityId, req.method, url.pathname, body, url.searchParams);
       } catch (err) {
         status = err instanceof HttpError ? err.status : 500;
@@ -626,11 +646,11 @@ async function startFake({ people, timeouts, iceServers, host = '127.0.0.1', log
     ports[p.identityId] = server.address().port;
     servers.push(server);
   }
-  return {
+  return Object.assign(fake, {
     book,
     ports,
     close: () => Promise.all(servers.map((s) => new Promise((r) => s.close(r))))
-  };
+  });
 }
 
 module.exports = { CallBook, HttpError, startFake, DEFAULT_TIMEOUTS };
