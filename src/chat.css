@@ -225,6 +225,23 @@ body {
   color: var(--muted);
 }
 
+/* The top of the thread: older messages loading, or the first one reached. */
+.older {
+  align-self: center;
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.older__btn {
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
 .day {
   align-self: center;
   margin: 10px 0 6px;

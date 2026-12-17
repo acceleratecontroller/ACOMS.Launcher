@@ -1036,6 +1036,51 @@ function updateSinceLast() {
 }
 setInterval(updateSinceLast, 30 * 1000);
 
+// ── Back through the history (Dion 2026-12-17) ─────────────────────────────
+// Chat keeps every message; the window loads the newest and fetches the rest a
+// page at a time as you scroll up, back to the first one.
+
+const OLDER_NEAR_PX = 100;
+
+function olderLine() {
+  const o = state.older || {};
+  if (o.loading) return el('div', 'older', 'Loading older messages…');
+  if (!o.hasMore) return el('div', 'older', 'Nothing earlier than this');
+  const row = el('div', 'older');
+  const btn = el('button', 'older__btn', o.failed ? 'Older messages did not load. Try again' : 'Load older messages');
+  btn.type = 'button';
+  btn.addEventListener('click', () => window.acomsChat.loadOlder());
+  row.append(btn);
+  return row;
+}
+
+// Not while a message is being edited: the redraw would lose what was typed.
+// Not by itself after a failure either; the button is there for that.
+function loadOlderIfNearTop() {
+  const o = state && state.older;
+  if (!o || !o.hasMore || o.loading || o.failed || editingId || state.activeLoading) return;
+  if (messagesEl.scrollTop < OLDER_NEAR_PX) window.acomsChat.loadOlder();
+}
+messagesEl.addEventListener('scroll', loadOlderIfNearTop);
+
+// The first message in view and where it sits, so a redraw while reading back
+// (older ones added above, or a new one arriving) leaves it where it was.
+function readingPlace() {
+  const top = messagesEl.getBoundingClientRect().top;
+  for (const node of messagesEl.querySelectorAll('[data-id]')) {
+    const box = node.getBoundingClientRect();
+    if (box.bottom > top) return { id: node.dataset.id, offset: box.top - top };
+  }
+  return null;
+}
+
+function restorePlace(place) {
+  const node = place && messagesEl.querySelector(`[data-id="${CSS.escape(place.id)}"]`);
+  if (!node) return;
+  const top = messagesEl.getBoundingClientRect().top;
+  messagesEl.scrollTop += node.getBoundingClientRect().top - top - place.offset;
+}
+
 function renderMessages() {
   const msgs = state.activeMessages;
   // Their read time is part of the key: a tick appearing IS a change to draw.
@@ -1052,13 +1097,14 @@ function renderMessages() {
     msgs.length ? msgs[msgs.length - 1].id : ''
   }|${readAt || ''}|${changes}|${editingId || ''}|${confirmDeleteId || ''}|${state.highlightId || ''}|${
     replyTo ? replyTo.id : ''
-  }|${state.call ? `${state.call.state}:${state.call.withId}` : ''}`;
+  }|${state.call ? `${state.call.state}:${state.call.withId}` : ''}|${JSON.stringify(state.older || null)}`;
   if (key === drawnThreadKey) return;
 
   const switched = key.split('|')[0] !== drawnThreadKey.split('|')[0];
   const nearBottom =
     messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 80;
   drawnThreadKey = key;
+  const place = switched || nearBottom ? null : readingPlace();
 
   messagesEl.replaceChildren();
 
@@ -1078,6 +1124,7 @@ function renderMessages() {
   // A new day gets its heading; a quiet spell of 15+ minutes gets a faint line
   // with "2 hours later" in the middle (both on one line when they coincide).
   drawnById = new Map(msgs.map((m) => [m.id, m]));
+  messagesEl.append(olderLine());
   let lastDay = '';
   let prev = null;
   for (const m of msgs) {
@@ -1108,7 +1155,11 @@ function renderMessages() {
     target.classList.add('msg--flash');
   } else if (stick) {
     messagesEl.scrollTop = messagesEl.scrollHeight;
+  } else {
+    restorePlace(place);
   }
+  // A tall window the first page doesn't fill can't be scrolled: fetch more.
+  if (messagesEl.scrollHeight <= messagesEl.clientHeight) loadOlderIfNearTop();
   const editBox = messagesEl.querySelector('.msg__edit-input');
   if (editBox && document.activeElement !== editBox) {
     editBox.focus();

@@ -156,6 +156,11 @@ Both settings live on your machine, in the app's own data folder.
 
 ## Chat
 
+Every message and file is kept for good (only its sender can delete one). A chat
+opens on the newest 50; scroll up and the rest loads a page at a time, back to
+the first. `npx electron scripts/chat-history-check.js` checks this against the
+fake Controller with 1,250 messages.
+
 The 💬 button at the top of the picker opens a chat window: everyone else who
 runs the launcher is listed down the left with a green dot when they are
 online, and you message them one to one. A number on the button (and in the
